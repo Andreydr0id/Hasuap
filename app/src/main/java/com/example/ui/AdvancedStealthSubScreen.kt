@@ -216,11 +216,12 @@ internal fun AdvancedStealthSubScreen(
                                             onNotify(String.format(strings.msgPortSaved, parsed))
                                         }
                                     },
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("stealth_proxy_port_apply")
                                 ) {
-                                    Text(strings.proxyPortApply)
+                                    Text(strings.proxyPortApply, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -384,21 +385,23 @@ internal fun AdvancedStealthSubScreen(
                             ) {
                                 FilledTonalButton(
                                     onClick = { RootSystemHelper.openBatteryOptimizationSettings(context) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("memory_open_battery_btn")
                                 ) {
-                                    Text(strings.memoryBatteryOpenBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(strings.memoryBatteryOpenBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = { RootSystemHelper.openAppDetailsSettings(context) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("memory_open_app_info_btn")
                                 ) {
-                                    Text(strings.memoryAppSettingsBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(strings.memoryAppSettingsBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -516,8 +519,11 @@ internal fun AdvancedStealthSubScreen(
                                     )
                                 } else {
                                     Text(
-                                        if (rootStatus.checked) strings.stealthRootRecheckBtn
-                                        else strings.stealthRootCheckBtn
+                                        text = if (rootStatus.checked) strings.stealthRootRecheckBtn
+                                        else strings.stealthRootCheckBtn,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -547,17 +553,23 @@ internal fun AdvancedStealthSubScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 68.dp, end = 16.dp, bottom = 12.dp)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                         ) {
                             OutlinedButton(
                                 onClick = onClearRootGlobalProxy,
                                 enabled = !isRunningRootAction,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .testTag("stealth_root_reset_proxy_btn")
                             ) {
-                                Text(strings.stealthRootResetProxyBtn)
+                                Text(
+                                    text = strings.stealthRootResetProxyBtn,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -627,17 +639,23 @@ internal fun AdvancedStealthSubScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 68.dp, end = 16.dp, bottom = 14.dp)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
                         ) {
                             FilledTonalButton(
                                 onClick = onApplyRootOomNow,
                                 enabled = !isRunningRootAction,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .testTag("memory_root_oom_now_btn")
                             ) {
-                                Text(strings.memoryRootOomNowBtn)
+                                Text(
+                                    text = strings.memoryRootOomNowBtn,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -721,7 +739,9 @@ internal fun TunnelModeSegmentedPill(
                             color = fg,
                             style = (if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge)
                                 .copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -748,7 +768,10 @@ private fun StealthSectionBlock(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = if (badgeIsRoot) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                color = if (badgeIsRoot) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             if (!badge.isNullOrBlank()) {
                 Surface(
@@ -767,6 +790,8 @@ private fun StealthSectionBlock(
                         } else {
                             MaterialTheme.colorScheme.onPrimaryContainer
                         },
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
@@ -910,14 +935,13 @@ private fun RootDualActionRow(
             }
         }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 52.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilledTonalButton(
                 onClick = onPrimary,
                 enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -926,18 +950,25 @@ private fun RootDualActionRow(
                 Text(
                     text = if (highlightPrimary) "✓ $primaryLabel" else primaryLabel,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             OutlinedButton(
                 onClick = onSecondary,
                 enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .testTag(secondaryTag)
             ) {
-                Text(secondaryLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = secondaryLabel,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

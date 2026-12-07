@@ -178,15 +178,18 @@ internal fun RoutingSettingsSubScreen(
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
-                                FilledTonalButton(onClick = {
-                                    onUpdateSettings {
-                                        it.copy(
-                                            activePreset = IncyPreset.CUSTOM.key,
-                                            routingFlags = it.routingFlags.copy(regionCode = region.ifBlank { "ru" })
-                                        )
-                                    }
-                                    onNotify(strings.msgSettingsSaved)
-                                }) { Text(strings.save) }
+                                FilledTonalButton(
+                                    onClick = {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                activePreset = IncyPreset.CUSTOM.key,
+                                                routingFlags = it.routingFlags.copy(regionCode = region.ifBlank { "ru" })
+                                            )
+                                        }
+                                        onNotify(strings.msgSettingsSaved)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                                ) { Text(strings.save, maxLines = 1, softWrap = false) }
                             }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -238,11 +241,12 @@ internal fun RoutingSettingsSubScreen(
                         trailing = {
                             FilledTonalButton(
                                 onClick = { showAddRuleDialog = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.testTag("add_routing_rule_button")
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(strings.addRule)
+                                Text(strings.addRule, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     )
@@ -428,6 +432,7 @@ internal fun SplitTunnelSubScreen(
                                 Text(
                                     text = label,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelMedium
                                 )
@@ -760,7 +765,10 @@ private fun AddRuleDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(strings.ruleAction, style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(
                         RuleAction.PROXY to strings.actionProxy,
                         RuleAction.DIRECT to strings.actionDirect,
@@ -769,13 +777,17 @@ private fun AddRuleDialog(
                         FilterChip(
                             selected = action == act,
                             onClick = { action = act },
-                            label = { Text(txt) }
+                            label = { Text(txt, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel, maxLines = 1, softWrap = false)
+            }
+        },
         confirmButton = {
             Button(
                 enabled = pattern.isNotBlank(),
@@ -791,7 +803,7 @@ private fun AddRuleDialog(
                         )
                     )
                 }
-            ) { Text(strings.save) }
+            ) { Text(strings.save, maxLines = 1, softWrap = false) }
         }
     )
 }

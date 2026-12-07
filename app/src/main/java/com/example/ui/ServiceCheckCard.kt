@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -145,7 +147,9 @@ fun ServiceCheckCard(
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = "${state.completedCount}/${state.results.size}",
-                                style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold)
+                                style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         } else {
                             Icon(
@@ -156,7 +160,10 @@ fun ServiceCheckCard(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = strings.serviceCheckRun,
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -166,11 +173,16 @@ fun ServiceCheckCard(
             // Tunnel vs Direct mode selector (when VPN tunnel is live) or subtle direct badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (canUseTunnelProxy) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
                             selected = state.preferTunnel,
                             onClick = { onPreferTunnelChange(true) },
@@ -178,7 +190,9 @@ fun ServiceCheckCard(
                             label = {
                                 Text(
                                     text = strings.serviceCheckModeTunnel,
-                                    style = MaterialTheme.typography.labelSmall
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             },
                             modifier = Modifier.testTag("service_check_mode_tunnel")
@@ -190,7 +204,9 @@ fun ServiceCheckCard(
                             label = {
                                 Text(
                                     text = strings.serviceCheckModeDirect,
-                                    style = MaterialTheme.typography.labelSmall
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             },
                             modifier = Modifier.testTag("service_check_mode_direct")
@@ -217,7 +233,9 @@ fun ServiceCheckCard(
                         text = "${state.availableCount}/${state.results.size} • $runLabel",
                         style = MonoTextStyle.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -322,7 +340,10 @@ fun ServiceCheckCard(
                             } else {
                                 String.format(strings.serviceCheckShowMore, extraItems.size)
                             },
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(4.dp))
                         Icon(
@@ -373,6 +394,7 @@ private fun SummaryStatPill(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }

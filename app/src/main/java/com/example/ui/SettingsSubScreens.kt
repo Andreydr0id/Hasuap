@@ -240,11 +240,12 @@ internal fun HwidSettingsSubScreen(
 
                         FilledTonalButton(
                             onClick = onRegenerateHwid,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             modifier = Modifier.testTag("hwid_regenerate_button")
                         ) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(strings.hwidRegenerate)
+                            Text(strings.hwidRegenerate, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -526,7 +527,7 @@ internal fun CoreNetworkSubScreen(
                                     selected = coreEngine == pref,
                                     onClick = { onCoreEngineChange(pref) },
                                     enabled = pref != CoreEnginePreference.XRAY || xrayAvailable,
-                                    label = { Text(label) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
                                     modifier = Modifier.testTag("core_engine_${pref.key}")
                                 )
                             }
@@ -628,12 +629,15 @@ internal fun CoreNetworkSubScreen(
                         Spacer(Modifier.height(12.dp))
                         Text(strings.tunStack, style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             TunStack.entries.forEach { st ->
                                 FilterChip(
                                     selected = settings.tunStackEnum == st,
                                     onClick = { onUpdateSettings { it.copy(tunStack = st.key) } },
-                                    label = { Text(st.key) }
+                                    label = { Text(st.key, maxLines = 1, softWrap = false) }
                                 )
                             }
                         }
@@ -678,18 +682,19 @@ internal fun CoreNetworkSubScreen(
                         ) {
                             Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(strings.save)
+                            Text(strings.save, maxLines = 1, softWrap = false)
                         }
 
                         OutlinedButton(
                             onClick = {
                                 runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
                             },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(strings.openSystemVpn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(strings.openSystemVpn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.width(4.dp))
                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                         }
@@ -739,49 +744,54 @@ internal fun BackupSubScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(
                                 onClick = onExportSingBoxJson,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("export_json_button")
                             ) {
                                 Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.exportSingBoxJson, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(strings.exportSingBoxJson, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             FilledTonalButton(
                                 onClick = onExportZipBackup,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("export_zip_button")
                             ) {
                                 Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.exportZipBackup, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(strings.exportZipBackup, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = onExportUriPlain,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("export_uri_button")
                             ) {
                                 Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.exportUriPlain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(strings.exportUriPlain, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = onExportUriBase64,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.exportUriBase64, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(strings.exportUriBase64, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Spacer(Modifier.height(14.dp))
                         Button(
                             onClick = onImportBackupFile,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -789,7 +799,7 @@ internal fun BackupSubScreen(
                         ) {
                             Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(strings.importBackupFile)
+                            Text(strings.importBackupFile, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -969,11 +979,11 @@ internal fun AccountSubScreen(
                                         color = MaterialTheme.colorScheme.onPrimary
                                     )
                                     Spacer(Modifier.width(10.dp))
-                                    Text(strings.authSigningIn)
+                                    Text(strings.authSigningIn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 } else {
                                     Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text(strings.authSignInGoogle)
+                                    Text(strings.authSignInGoogle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -990,7 +1000,7 @@ internal fun AccountSubScreen(
                             ) {
                                 Icon(Icons.Outlined.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(strings.deleteLocalData)
+                                Text(strings.deleteLocalData, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1124,11 +1134,11 @@ internal fun AccountSubScreen(
                                                 color = MaterialTheme.colorScheme.onPrimary
                                             )
                                             Spacer(Modifier.width(8.dp))
-                                            Text(strings.migratingLocal)
+                                            Text(strings.migratingLocal, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         } else {
                                             Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(8.dp))
-                                            Text(strings.migrateLocalButton)
+                                            Text(strings.migrateLocalButton, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -1147,7 +1157,7 @@ internal fun AccountSubScreen(
                             ) {
                                 Icon(Icons.Outlined.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(strings.deleteCloudData)
+                                Text(strings.deleteCloudData, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

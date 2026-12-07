@@ -283,12 +283,15 @@ fun ProfileEditorDialog(
                         }
 
                         Text(strings.fieldSecurity, style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             SecurityMode.entries.forEach { sec ->
                                 FilterChip(
                                     selected = security == sec,
                                     onClick = { security = sec },
-                                    label = { Text(sec.label) }
+                                    label = { Text(sec.label, maxLines = 1, softWrap = false) }
                                 )
                             }
                         }

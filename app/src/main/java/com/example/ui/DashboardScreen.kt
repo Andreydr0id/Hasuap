@@ -344,11 +344,23 @@ fun DashboardScreen(
                                             strokeWidth = 2.dp
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        Text(strings.testing, style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            text = strings.testing,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     } else {
                                         Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(strings.pingAll, style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            text = strings.pingAll,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -621,7 +633,10 @@ fun DashboardScreen(
                                     ) {
                                         Text(
                                             text = strings.dashboardAllServers,
-                                            style = MaterialTheme.typography.labelMedium
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -964,7 +979,8 @@ private fun ServerStrategyRow(
                     ) {
                         Text(
                             text = item.label,
-                            maxLines = if (item.isWarp) 1 else 2,
+                            maxLines = 1,
+                            softWrap = false,
                             textAlign = TextAlign.Center,
                             overflow = TextOverflow.Ellipsis,
                             color = textColor,
@@ -1216,7 +1232,10 @@ private fun ConnectionOrbitCard(
                         Text(
                             text = "HTTP / SOCKS5  127.0.0.1:$proxyPort",
                             style = MonoTextStyle.copy(fontSize = 11.5.sp),
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Icon(
                             imageVector = Icons.Outlined.ContentCopy,
@@ -1315,7 +1334,9 @@ private fun ActiveServerPingPill(
                             text = strings.testing,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                             color = contentColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     pingMs > 0 -> {
@@ -1331,13 +1352,16 @@ private fun ActiveServerPingPill(
                             text = "${pingMs} ms",
                             style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
                             color = contentColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Text(
                             text = "• $contextTag",
                             style = MaterialTheme.typography.labelSmall,
                             color = contentColor.copy(alpha = 0.82f),
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
@@ -1359,7 +1383,9 @@ private fun ActiveServerPingPill(
                             text = "${strings.pingTimeout} • $contextTag",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                             color = contentColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
@@ -1379,7 +1405,9 @@ private fun ActiveServerPingPill(
                             text = strings.pingActive,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                             color = contentColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1442,6 +1470,7 @@ private fun QuickToggleTile(
                 ),
                 color = if (active) fg else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )

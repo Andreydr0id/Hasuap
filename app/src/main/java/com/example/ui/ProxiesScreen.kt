@@ -6,6 +6,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -305,7 +307,12 @@ fun ProxiesScreen(
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                     modifier = Modifier.testTag("tab_nodes")
                 ) {
-                    Text("${strings.tabNodes} (${profiles.size})")
+                    Text(
+                        text = "${strings.tabNodes} (${profiles.size})",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 SegmentedButton(
                     selected = activeTab == 1,
@@ -313,7 +320,12 @@ fun ProxiesScreen(
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
                     modifier = Modifier.testTag("tab_subscriptions")
                 ) {
-                    Text("${strings.tabSubscriptions} (${subscriptions.size})")
+                    Text(
+                        text = "${strings.tabSubscriptions} (${subscriptions.size})",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -352,7 +364,7 @@ fun ProxiesScreen(
                         FilterChip(
                             selected = activeFilter == key,
                             onClick = { activeFilter = key },
-                            label = { Text(label) },
+                            label = { Text(label, maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("filter_chip_$key")
                         )
                     }
@@ -791,7 +803,12 @@ private fun BuiltInWarpNodeCard(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text(strings.warpAutoRegister)
+                    Text(
+                        text = strings.warpAutoRegister,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -1075,15 +1092,23 @@ private fun AddSubscriptionDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel, maxLines = 1, softWrap = false)
+            }
         },
         confirmButton = {
             Button(
                 enabled = url.trim().length >= 8,
                 onClick = { onConfirm(name, url, interval.toIntOrNull() ?: 12) },
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 modifier = Modifier.testTag("sub_save_button")
             ) {
-                Text(strings.fetchAndSave)
+                Text(
+                    text = strings.fetchAndSave,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -1129,10 +1154,24 @@ private fun EmptyStateBox(
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = onPrimary) { Text(primaryLabel) }
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onPrimary,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text(primaryLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
             if (secondaryLabel != null && onSecondary != null) {
-                OutlinedButton(onClick = onSecondary) { Text(secondaryLabel) }
+                OutlinedButton(
+                    onClick = onSecondary,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Text(secondaryLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

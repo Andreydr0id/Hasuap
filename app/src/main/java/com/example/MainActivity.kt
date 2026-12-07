@@ -18,12 +18,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -453,21 +459,34 @@ private fun HasuapApp(
             onDismissRequest = { pendingImportUri = null },
             title = { Text(strings.importModeTitle) },
             dismissButton = {
-                TextButton(onClick = { pendingImportUri = null }) { Text(strings.cancel) }
+                TextButton(onClick = { pendingImportUri = null }) {
+                    Text(strings.cancel, maxLines = 1, softWrap = false)
+                }
             },
             confirmButton = {
-                Row {
-                    OutlinedButton(onClick = {
-                        pendingImportUri = null
-                        vm.importBackupFile(uri, replaceExisting = true)
-                    }) { Text(strings.importModeReplace) }
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            pendingImportUri = null
+                            vm.importBackupFile(uri, replaceExisting = true)
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(strings.importModeReplace, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
                     Button(
                         onClick = {
                             pendingImportUri = null
                             vm.importBackupFile(uri, replaceExisting = false)
                         },
-                        modifier = Modifier.padding(start = 8.dp)
-                    ) { Text(strings.importModeMerge) }
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(strings.importModeMerge, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         )

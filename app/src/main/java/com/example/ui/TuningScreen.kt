@@ -6,6 +6,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -305,8 +307,9 @@ private fun TlsTricksTab(
                                     )
                                 )
                             }
-                        }
-                    ) { Text(strings.save) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                    ) { Text(strings.save, maxLines = 1, softWrap = false) }
                 }
             }
         }
@@ -369,11 +372,14 @@ private fun TlsTricksTab(
                             textStyle = MonoTextStyle,
                             modifier = Modifier.weight(1f)
                         )
-                        FilledTonalButton(onClick = {
-                            onUpdateSettings {
-                                it.copy(tlsConfig = it.tlsConfig.copy(paddingSize = padSize.ifBlank { "100-200" }))
-                            }
-                        }) { Text(strings.save) }
+                        FilledTonalButton(
+                            onClick = {
+                                onUpdateSettings {
+                                    it.copy(tlsConfig = it.tlsConfig.copy(paddingSize = padSize.ifBlank { "100-200" }))
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        ) { Text(strings.save, maxLines = 1, softWrap = false) }
                     }
                 }
             }
@@ -415,9 +421,12 @@ private fun TlsTricksTab(
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    FilledTonalButton(onClick = {
-                        onUpdateSettings { it.copy(tlsConfig = it.tlsConfig.copy(alpn = alpn)) }
-                    }) { Text(strings.save) }
+                    FilledTonalButton(
+                        onClick = {
+                            onUpdateSettings { it.copy(tlsConfig = it.tlsConfig.copy(alpn = alpn)) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) { Text(strings.save, maxLines = 1, softWrap = false) }
                 }
                 Spacer(Modifier.height(10.dp))
                 SwitchRow(
@@ -439,9 +448,12 @@ private fun TlsTricksTab(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(6.dp))
-                    FilledTonalButton(onClick = {
-                        onUpdateSettings { it.copy(tlsConfig = it.tlsConfig.copy(echConfig = echConfig)) }
-                    }) { Text(strings.save) }
+                    FilledTonalButton(
+                        onClick = {
+                            onUpdateSettings { it.copy(tlsConfig = it.tlsConfig.copy(echConfig = echConfig)) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                    ) { Text(strings.save, maxLines = 1, softWrap = false) }
                 }
                 Spacer(Modifier.height(8.dp))
                 SwitchRow(
@@ -470,14 +482,17 @@ private fun TlsTricksTab(
                     Spacer(Modifier.height(8.dp))
                     Text(strings.tlsMuxProtocol, style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         muxProtocols.forEach { proto ->
                             FilterChip(
                                 selected = tls.muxProtocol == proto,
                                 onClick = {
                                     onUpdateSettings { it.copy(tlsConfig = it.tlsConfig.copy(muxProtocol = proto)) }
                                 },
-                                label = { Text(proto) }
+                                label = { Text(proto, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -494,10 +509,13 @@ private fun TlsTricksTab(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f)
                         )
-                        FilledTonalButton(onClick = {
-                            val n = muxStreams.toIntOrNull()?.coerceIn(1, 64) ?: 8
-                            onUpdateSettings { it.copy(tlsConfig = it.tlsConfig.copy(muxMaxStreams = n)) }
-                        }) { Text(strings.save) }
+                        FilledTonalButton(
+                            onClick = {
+                                val n = muxStreams.toIntOrNull()?.coerceIn(1, 64) ?: 8
+                                onUpdateSettings { it.copy(tlsConfig = it.tlsConfig.copy(muxMaxStreams = n)) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        ) { Text(strings.save, maxLines = 1, softWrap = false) }
                     }
                     Spacer(Modifier.height(8.dp))
                     SwitchRow(
@@ -596,13 +614,17 @@ private fun WarpTab(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Button(
                         onClick = onRegisterWarp,
                         enabled = !isRegistering,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("warp_auto_register_button")
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.testTag("warp_auto_register_button")
                     ) {
                         if (isRegistering) {
                             CircularProgressIndicator(
@@ -611,16 +633,17 @@ private fun WarpTab(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text(strings.warpRegistering, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(strings.warpRegistering, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         } else {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(strings.warpAutoRegister, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(strings.warpAutoRegister, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     FilledTonalButton(
                         onClick = onScanEndpoints,
                         enabled = !isScanning,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier.testTag("warp_scan_button")
                     ) {
                         if (isScanning) {
@@ -628,7 +651,7 @@ private fun WarpTab(
                         } else {
                             Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(strings.warpScanEndpoints, maxLines = 1)
+                            Text(strings.warpScanEndpoints, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -740,31 +763,42 @@ private fun WarpTab(
                         )
                     }
                     Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            onUpdateSettings {
-                                it.copy(
-                                    activePreset = IncyPreset.CUSTOM.key,
-                                    warpConfig = it.warpConfig.copy(
-                                        endpoint = endpoint.trim().ifBlank { "162.159.192.1:2408" },
-                                        privateKey = privKey.trim(),
-                                        peerPublicKey = peerKey.trim(),
-                                        ipv4 = ipv4.trim(),
-                                        ipv6 = ipv6.trim(),
-                                        reserved = reserved.trim().ifBlank { "0,0,0" },
-                                        licenseKey = license.trim(),
-                                        mtu = mtu.toIntOrNull()?.coerceIn(1200, 1500) ?: 1280
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onUpdateSettings {
+                                    it.copy(
+                                        activePreset = IncyPreset.CUSTOM.key,
+                                        warpConfig = it.warpConfig.copy(
+                                            endpoint = endpoint.trim().ifBlank { "162.159.192.1:2408" },
+                                            privateKey = privKey.trim(),
+                                            peerPublicKey = peerKey.trim(),
+                                            ipv4 = ipv4.trim(),
+                                            ipv6 = ipv6.trim(),
+                                            reserved = reserved.trim().ifBlank { "0,0,0" },
+                                            licenseKey = license.trim(),
+                                            mtu = mtu.toIntOrNull()?.coerceIn(1200, 1500) ?: 1280
+                                        )
                                     )
-                                )
-                            }
-                        }) {
-                            Text(strings.save)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Text(strings.save, maxLines = 1, softWrap = false)
                         }
                         if (warp.privateKey.isNotBlank()) {
-                            OutlinedButton(onClick = onSaveAsNode) {
+                            OutlinedButton(
+                                onClick = onSaveAsNode,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
                                 Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(strings.warpAddAsNode, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(strings.warpAddAsNode, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -785,14 +819,17 @@ private fun WarpTab(
                 )
                 if (warp.noiseEnabled) {
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         listOf("m1", "m2", "m3", "m4", "m5", "m6").forEach { m ->
                             FilterChip(
                                 selected = warp.noiseMode == m,
                                 onClick = {
                                     onUpdateSettings { it.copy(warpConfig = it.warpConfig.copy(noiseMode = m)) }
                                 },
-                                label = { Text(m) }
+                                label = { Text(m, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -824,17 +861,20 @@ private fun WarpTab(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    FilledTonalButton(onClick = {
-                        onUpdateSettings {
-                            it.copy(
-                                warpConfig = it.warpConfig.copy(
-                                    noiseCount = noiseCount.ifBlank { "5-10" },
-                                    noiseSize = noiseSize.ifBlank { "10-30" },
-                                    noiseDelay = noiseDelay.ifBlank { "10-20" }
+                    FilledTonalButton(
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    warpConfig = it.warpConfig.copy(
+                                        noiseCount = noiseCount.ifBlank { "5-10" },
+                                        noiseSize = noiseSize.ifBlank { "10-30" },
+                                        noiseDelay = noiseDelay.ifBlank { "10-20" }
+                                    )
                                 )
-                            )
-                        }
-                    }) { Text(strings.save) }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                    ) { Text(strings.save, maxLines = 1, softWrap = false) }
                 }
             }
         }

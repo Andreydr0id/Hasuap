@@ -188,10 +188,12 @@ class HasuapCoreTest {
 
         val vlessOut = byTag["DE Reality"]!!
         assertEquals("vless", vlessOut.getString("type"))
-        assertTrue(vlessOut.getJSONObject("tls").getJSONObject("reality").getBoolean("enabled"))
-        assertTrue(vlessOut.getJSONObject("tls").getBoolean("record_fragment"))
-        assertTrue(vlessOut.getJSONObject("tls").getJSONObject("tls_tricks").getBoolean("mixedcase_sni"))
-        assertTrue(vlessOut.getJSONObject("tls_fragment").getBoolean("enabled"))
+        val vlessTls = vlessOut.getJSONObject("tls")
+        assertTrue(vlessTls.getJSONObject("reality").getBoolean("enabled"))
+        assertTrue(vlessTls.getBoolean("fragment"))
+        assertTrue(vlessTls.getBoolean("record_fragment"))
+        assertFalse(vlessTls.has("tls_tricks"))
+        assertFalse(vlessOut.has("tls_fragment"))
         // Vision forbids mux
         assertFalse(vlessOut.has("multiplex"))
 
@@ -199,10 +201,14 @@ class HasuapCoreTest {
         assertTrue(trojanOut.getJSONObject("multiplex").getBoolean("enabled"))
         assertTrue(trojanOut.getJSONObject("multiplex").getJSONObject("brutal").getBoolean("enabled"))
 
-        val warpOut = byTag["warp-out"]!!
+        val endpoints = root.getJSONArray("endpoints")
+        val endpointsByTag = (0 until endpoints.length())
+            .map { endpoints.getJSONObject(it) }
+            .associateBy { it.getString("tag") }
+        val warpOut = endpointsByTag["warp-out"]!!
         assertEquals("wireguard", warpOut.getString("type"))
         assertEquals("auto", warpOut.getString("detour"))
-        assertEquals("m4", warpOut.getString("fake_packets_mode"))
+        assertFalse(warpOut.has("fake_packets_mode"))
 
         val tunIn = root.getJSONArray("inbounds").getJSONObject(0)
         val excluded = tunIn.getJSONArray("exclude_package")
@@ -210,9 +216,9 @@ class HasuapCoreTest {
         assertTrue(excludedList.contains("com.bank.app"))
         assertTrue(excludedList.contains("com.aistudio.hasuap.vkmrqt"))
 
-        // Round-trip sing-box JSON import picks up real nodes
+        // Round-trip sing-box JSON import picks up outbound nodes
         val imported = UriParser.parseSingBoxJson(compiled.json)
-        assertEquals(3, imported.size) // warp-out, DE Reality, FI Trojan WS
+        assertEquals(2, imported.size) // DE Reality, FI Trojan WS
     }
 
     @Test

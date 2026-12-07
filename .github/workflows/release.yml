@@ -101,7 +101,7 @@ jobs:
           echo "Building release tag=$TAG_NAME (versionName=$VERSION_NAME, versionCode=$VERSION_CODE, prerelease=$IS_PRERELEASE)"
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'

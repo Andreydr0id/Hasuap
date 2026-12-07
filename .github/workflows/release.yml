@@ -1,0 +1,275 @@
+name: Release APK Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag / version (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Create GitHub Release as draft'
+        required: false
+        default: false
+        type: boolean
+      build_aab:
+        description: 'Also build universal Android App Bundle (.aab)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    name: Build Release APKs (ARMv8 / ARMv7 / x86 / x86_64 / Universal)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version metadata from tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_TAG="$INPUT_TAG"
+          else
+            RAW_TAG="$REF_NAME"
+          fi
+
+          # Allow only safe release tag characters
+          if [[ ! "$RAW_TAG" =~ ^v?[0-9A-Za-z._+-]+$ ]]; then
+            echo "::error::Invalid release tag format: $RAW_TAG"
+            exit 1
+          fi
+
+          TAG_NAME="$RAW_TAG"
+          [[ "$TAG_NAME" == v* ]] || TAG_NAME="v$TAG_NAME"
+          VERSION_NAME="${TAG_NAME#v}"
+
+          # Compute monotonic integer versionCode from semver (major*10000 + minor*100 + patch)
+          if [[ "$VERSION_NAME" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            MAJOR=$((10#${BASH_REMATCH[1]}))
+            MINOR=$((10#${BASH_REMATCH[2]}))
+            PATCH=$((10#${BASH_REMATCH[3]}))
+            VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          elif [[ "$VERSION_NAME" =~ ^([0-9]+)\.([0-9]+) ]]; then
+            MAJOR=$((10#${BASH_REMATCH[1]}))
+            MINOR=$((10#${BASH_REMATCH[2]}))
+            VERSION_CODE=$((MAJOR * 10000 + MINOR * 100))
+          else
+            VERSION_CODE="$RUN_NUMBER"
+          fi
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          IS_PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$VERSION_NAME" =~ -(alpha|beta|rc|dev|pre) ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Building release tag=$TAG_NAME (versionName=$VERSION_NAME, versionCode=$VERSION_CODE, prerelease=$IS_PRERELEASE)"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT/licenses"
+          SDKMANAGER=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          elif [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare optional Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            echo "Decoded app/google-services.json from secret."
+          elif [ ! -f app/google-services.json ]; then
+            echo "::notice::app/google-services.json not found — building in local-only mode without Firebase cloud sync."
+          fi
+
+      - name: Prepare release signing keystore
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          KS_FILE="$RUNNER_TEMP/hasuap-release.jks"
+          rm -f "$KS_FILE"
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+
+            EFFECTIVE_KEY_PASS="${KEY_PASSWORD:-$STORE_PASSWORD}"
+            EFFECTIVE_ALIAS="${KEY_ALIAS:-upload}"
+
+            # app/build.gradle.kts uses keyAlias = "upload"; if secret uses another alias, rename on temp copy
+            if [ "$EFFECTIVE_ALIAS" != "upload" ]; then
+              keytool -changealias \
+                -keystore "$KS_FILE" \
+                -storepass "$STORE_PASSWORD" \
+                -alias "$EFFECTIVE_ALIAS" \
+                -destalias "upload" \
+                -keypass "$EFFECTIVE_KEY_PASS"
+            fi
+
+            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Release keystore configured."
+          else
+            # Fallback ephemeral keystore so first tag push still yields installable APKs
+            EPHEMERAL_PASS="hasuap-ephemeral-$(date +%s)"
+            keytool -genkeypair -v \
+              -keystore "$KS_FILE" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -alias upload \
+              -storepass "$EPHEMERAL_PASS" \
+              -keypass "$EPHEMERAL_PASS" \
+              -dname "CN=Hasuap CI Ad-Hoc, O=Hasuap Open Source, C=US" >/dev/null 2>&1
+            chmod 600 "$KS_FILE"
+            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
+            echo "::warning::KEYSTORE_BASE64 / STORE_PASSWORD secrets are not set. Signed with a temporary ad-hoc key."
+          fi
+
+      - name: Build split & universal Release APKs
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew ./scripts/package-release-apks.sh
+          ./gradlew :app:assembleRelease \
+            -PsplitApks=true \
+            -PreleaseVersionName="$VERSION_NAME" \
+            -PreleaseVersionCode="$VERSION_CODE" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Build optional Android App Bundle (.aab)
+        if: ${{ inputs.build_aab == true }}
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:bundleRelease \
+            -PsplitApks=false \
+            -PreleaseVersionName="$VERSION_NAME" \
+            -PreleaseVersionCode="$VERSION_CODE" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Package artifacts, checksums, and release notes
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          BUILD_AAB: ${{ inputs.build_aab }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="dist/$TAG_NAME"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+
+          ./scripts/package-release-apks.sh \
+            --tag "$TAG_NAME" \
+            --variant release \
+            --out "$OUT_DIR" \
+            --notes "$NOTES_FILE" \
+            --signing-mode "$SIGNING_MODE" \
+            --version-code "$VERSION_CODE"
+
+          if [ "$BUILD_AAB" = "true" ] && [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab "$OUT_DIR/Hasuap-${TAG_NAME}-universal.aab"
+            (cd "$OUT_DIR" && sha256sum *.apk *.aab > SHA256SUMS.txt)
+          fi
+
+          ls -lh "$OUT_DIR"
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hasuap-${{ steps.meta.outputs.tag_name }}
+          path: dist/${{ steps.meta.outputs.tag_name }}/*
+          retention-days: 30
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: Hasuap ${{ steps.meta.outputs.tag_name }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          draft: ${{ inputs.draft == true }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          make_latest: ${{ steps.meta.outputs.is_prerelease != 'true' && inputs.draft != true }}
+          files: |
+            dist/${{ steps.meta.outputs.tag_name }}/Hasuap-*.apk
+            dist/${{ steps.meta.outputs.tag_name }}/Hasuap-*.aab
+            dist/${{ steps.meta.outputs.tag_name }}/SHA256SUMS.txt
+          fail_on_unmatched_files: false
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/hasuap-release.jks"

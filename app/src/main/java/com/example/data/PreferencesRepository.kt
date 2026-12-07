@@ -1,0 +1,340 @@
+package com.example.data
+
+import android.content.Context
+import android.os.Build
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.i18n.AppLanguage
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.Locale
+
+private val Context.hasuapDataStore: DataStore<Preferences> by preferencesDataStore(name = "hasuap_prefs")
+
+/**
+ * Per-device subscription HTTP header & HWID settings (stored locally in DataStore).
+ * Uses an app-scoped, user-resettable random hex identifier rather than permanent hardware IDs
+ * (Play Developer Policy compliant).
+ */
+data class HwidConfig(
+    val enabled: Boolean = false,
+    val hwid: String = "",
+    val sendDeviceInfo: Boolean = true,
+    val sendLocale: Boolean = false,
+    val deviceModelOverride: String = "",
+    val userAgent: String = DEFAULT_USER_AGENT
+) {
+    fun effectiveUserAgent(): String =
+        sanitizeHeaderValue(userAgent).ifBlank { DEFAULT_USER_AGENT }
+
+    fun effectiveHwid(): String =
+        sanitizeHeaderValue(hwid)
+
+    fun effectiveDeviceModel(): String =
+        sanitizeHeaderValue(deviceModelOverride)
+            .ifBlank { sanitizeHeaderValue(Build.MODEL).ifBlank { "Android" } }
+
+    fun maskedHwid(): String {
+        val v = effectiveHwid()
+        return when {
+            v.isEmpty() -> "empty"
+            v.length <= 8 -> "${v.take(4)}…"
+            else -> "${v.take(6)}…${v.takeLast(4)}"
+        }
+    }
+
+    /**
+     * Exact ordered map of HTTP headers attached when fetching remote subscription URLs.
+     */
+    fun buildHeadersMap(): LinkedHashMap<String, String> = linkedMapOf<String, String>().apply {
+        put("User-Agent", effectiveUserAgent())
+        put("Accept", "*/*")
+        if (enabled) {
+            val id = effectiveHwid()
+            if (id.isNotBlank()) {
+                put("x-hwid", id)
+            }
+            if (sendDeviceInfo) {
+                put("x-device-os", "Android")
+                put("x-ver-os", sanitizeHeaderValue(Build.VERSION.RELEASE).ifBlank { "14" })
+                put("x-device-model", effectiveDeviceModel())
+            }
+            if (sendLocale) {
+                val tag = sanitizeHeaderValue(Locale.getDefault().toLanguageTag()).ifBlank { "en" }
+                put("x-device-locale", tag)
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_USER_AGENT = "Hasuap/1.0 (Android) HiddifyNext/2.5.7 sing-box/1.11"
+
+        val USER_AGENT_PRESETS: List<Pair<String, String>> = listOf(
+            "Hasuap" to DEFAULT_USER_AGENT,
+            "HiddifyNext" to "HiddifyNext/2.5.7 (android) like ClashMeta v2ray sing-box",
+            "Happ" to "Happ/2.0.0/android",
+            "sing-box" to "sing-box/1.11.0 (android)",
+            "v2rayNG" to "v2rayNG/1.9.16"
+        )
+
+        private val secureRandom = SecureRandom()
+
+        fun generateRandomHwid(): String {
+            val bytes = ByteArray(16)
+            secureRandom.nextBytes(bytes)
+            return buildString(32) {
+                bytes.forEach { b ->
+                    val v = b.toInt() and 0xFF
+                    append(HEX_CHARS[v ushr 4])
+                    append(HEX_CHARS[v and 0x0F])
+                }
+            }
+        }
+
+        fun sanitizeHeaderValue(raw: String?): String =
+            raw.orEmpty()
+                .replace("\r", "")
+                .replace("\n", "")
+                .filter { ch -> ch == '\t' || ch.code in 0x20..0x7E }
+                .trim()
+                .take(160)
+
+        private const val HEX_CHARS = "0123456789abcdef"
+    }
+}
+
+enum class CoreEnginePreference(val key: String) {
+    AUTO("auto"),
+    XRAY("xray"),
+    SING_BOX("singbox");
+
+    companion object {
+        fun fromKey(raw: String?): CoreEnginePreference =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+enum class TunnelMode(val key: String) {
+    TUN("tun"),
+    PROXY("proxy");
+
+    companion object {
+        fun fromKey(raw: String?): TunnelMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: TUN
+    }
+}
+
+/**
+ * Local per-device TUN/Proxy mode, stealth/connection hiding, and anti-kill keep-alive settings
+ * persisted in DataStore (both non-root and optional root actions).
+ */
+data class StealthKeepAliveConfig(
+    val tunnelMode: TunnelMode = TunnelMode.TUN,
+    val proxyPort: Int = DEFAULT_PROXY_PORT,
+    val allowLan: Boolean = false,
+    // Hide connections (no root)
+    val excludeFromRecents: Boolean = false,
+    val blockScreenshots: Boolean = false,
+    val discreetNotification: Boolean = false,
+    // Hide connections (root)
+    val rootGlobalProxy: Boolean = false,
+    // Anti-kill / memory keep-alive (no root)
+    val holdWakeLock: Boolean = false,
+    val coreMemoryLimit: Boolean = true,
+    val keepAliveOnSwipe: Boolean = true,
+    // Anti-kill / memory keep-alive (root)
+    val rootOomProtect: Boolean = false
+) {
+    val sanitizedPort: Int
+        get() = proxyPort.coerceIn(MIN_PROXY_PORT, MAX_PROXY_PORT)
+
+    val listenAddress: String
+        get() = if (allowLan) "0.0.0.0" else "127.0.0.1"
+
+    companion object {
+        const val DEFAULT_PROXY_PORT = 2080
+        const val MIN_PROXY_PORT = 1024
+        const val MAX_PROXY_PORT = 65535
+    }
+}
+
+data class LocalAppPrefs(
+    val language: AppLanguage = AppLanguage.RU,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
+    val selectedProfileId: String? = null,
+    val hwid: HwidConfig = HwidConfig(),
+    val coreEngine: CoreEnginePreference = CoreEnginePreference.AUTO,
+    val stealth: StealthKeepAliveConfig = StealthKeepAliveConfig()
+)
+
+class PreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val LANGUAGE = stringPreferencesKey("language")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val SELECTED_PROFILE_ID = stringPreferencesKey("selected_profile_id")
+        val CORE_ENGINE = stringPreferencesKey("core_engine")
+        val HWID_ENABLED = booleanPreferencesKey("hwid_enabled")
+        val HWID_VALUE = stringPreferencesKey("hwid_value")
+        val HWID_SEND_DEVICE_INFO = booleanPreferencesKey("hwid_send_device_info")
+        val HWID_SEND_LOCALE = booleanPreferencesKey("hwid_send_locale")
+        val HWID_DEVICE_MODEL_OVERRIDE = stringPreferencesKey("hwid_device_model_override")
+        val SUBSCRIPTION_USER_AGENT = stringPreferencesKey("subscription_user_agent")
+
+        // TUN/Proxy + Stealth + Keep-Alive
+        val TUNNEL_MODE = stringPreferencesKey("tunnel_mode")
+        val PROXY_PORT = intPreferencesKey("proxy_port")
+        val ALLOW_LAN = booleanPreferencesKey("allow_lan")
+        val EXCLUDE_FROM_RECENTS = booleanPreferencesKey("exclude_from_recents")
+        val BLOCK_SCREENSHOTS = booleanPreferencesKey("block_screenshots")
+        val DISCREET_NOTIFICATION = booleanPreferencesKey("discreet_notification")
+        val ROOT_GLOBAL_PROXY = booleanPreferencesKey("root_global_proxy")
+        val HOLD_WAKELOCK = booleanPreferencesKey("hold_wakelock")
+        val CORE_MEMORY_LIMIT = booleanPreferencesKey("core_memory_limit")
+        val KEEP_ALIVE_ON_SWIPE = booleanPreferencesKey("keep_alive_on_swipe")
+        val ROOT_OOM_PROTECT = booleanPreferencesKey("root_oom_protect")
+    }
+
+    private fun readStealth(p: Preferences): StealthKeepAliveConfig = StealthKeepAliveConfig(
+        tunnelMode = TunnelMode.fromKey(p[Keys.TUNNEL_MODE]),
+        proxyPort = (p[Keys.PROXY_PORT] ?: StealthKeepAliveConfig.DEFAULT_PROXY_PORT)
+            .coerceIn(StealthKeepAliveConfig.MIN_PROXY_PORT, StealthKeepAliveConfig.MAX_PROXY_PORT),
+        allowLan = p[Keys.ALLOW_LAN] ?: false,
+        excludeFromRecents = p[Keys.EXCLUDE_FROM_RECENTS] ?: false,
+        blockScreenshots = p[Keys.BLOCK_SCREENSHOTS] ?: false,
+        discreetNotification = p[Keys.DISCREET_NOTIFICATION] ?: false,
+        rootGlobalProxy = p[Keys.ROOT_GLOBAL_PROXY] ?: false,
+        holdWakeLock = p[Keys.HOLD_WAKELOCK] ?: false,
+        coreMemoryLimit = p[Keys.CORE_MEMORY_LIMIT] ?: true,
+        keepAliveOnSwipe = p[Keys.KEEP_ALIVE_ON_SWIPE] ?: true,
+        rootOomProtect = p[Keys.ROOT_OOM_PROTECT] ?: false
+    )
+
+    val prefs: Flow<LocalAppPrefs> = context.hasuapDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { p ->
+            LocalAppPrefs(
+                language = AppLanguage.fromCode(p[Keys.LANGUAGE]),
+                themeMode = ThemeMode.fromKey(p[Keys.THEME_MODE]),
+                dynamicColor = p[Keys.DYNAMIC_COLOR] ?: true,
+                selectedProfileId = p[Keys.SELECTED_PROFILE_ID]?.takeIf { it.isNotBlank() },
+                hwid = HwidConfig(
+                    enabled = p[Keys.HWID_ENABLED] ?: false,
+                    hwid = p[Keys.HWID_VALUE].orEmpty(),
+                    sendDeviceInfo = p[Keys.HWID_SEND_DEVICE_INFO] ?: true,
+                    sendLocale = p[Keys.HWID_SEND_LOCALE] ?: false,
+                    deviceModelOverride = p[Keys.HWID_DEVICE_MODEL_OVERRIDE].orEmpty(),
+                    userAgent = p[Keys.SUBSCRIPTION_USER_AGENT]
+                        ?.takeIf { it.isNotBlank() }
+                        ?: HwidConfig.DEFAULT_USER_AGENT
+                ),
+                coreEngine = CoreEnginePreference.fromKey(p[Keys.CORE_ENGINE]),
+                stealth = readStealth(p)
+            )
+        }
+
+    suspend fun setLanguage(language: AppLanguage) {
+        context.hasuapDataStore.edit { it[Keys.LANGUAGE] = language.code }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.hasuapDataStore.edit { it[Keys.THEME_MODE] = mode.key }
+    }
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        context.hasuapDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setSelectedProfileId(id: String?) {
+        context.hasuapDataStore.edit {
+            if (id.isNullOrBlank()) it.remove(Keys.SELECTED_PROFILE_ID)
+            else it[Keys.SELECTED_PROFILE_ID] = id
+        }
+    }
+
+    suspend fun setCoreEngine(engine: CoreEnginePreference) {
+        context.hasuapDataStore.edit { it[Keys.CORE_ENGINE] = engine.key }
+    }
+
+    suspend fun ensureHwidInitialized() {
+        context.hasuapDataStore.edit { p ->
+            if (p[Keys.HWID_VALUE].isNullOrBlank()) {
+                p[Keys.HWID_VALUE] = HwidConfig.generateRandomHwid()
+            }
+        }
+    }
+
+    suspend fun updateHwid(transform: (HwidConfig) -> HwidConfig) {
+        context.hasuapDataStore.edit { p ->
+            val current = HwidConfig(
+                enabled = p[Keys.HWID_ENABLED] ?: false,
+                hwid = p[Keys.HWID_VALUE].orEmpty(),
+                sendDeviceInfo = p[Keys.HWID_SEND_DEVICE_INFO] ?: true,
+                sendLocale = p[Keys.HWID_SEND_LOCALE] ?: false,
+                deviceModelOverride = p[Keys.HWID_DEVICE_MODEL_OVERRIDE].orEmpty(),
+                userAgent = p[Keys.SUBSCRIPTION_USER_AGENT]
+                    ?.takeIf { it.isNotBlank() }
+                    ?: HwidConfig.DEFAULT_USER_AGENT
+            )
+            val next = transform(current)
+            p[Keys.HWID_ENABLED] = next.enabled
+            val cleanHwid = HwidConfig.sanitizeHeaderValue(next.hwid)
+            p[Keys.HWID_VALUE] = cleanHwid.ifBlank { HwidConfig.generateRandomHwid() }
+            p[Keys.HWID_SEND_DEVICE_INFO] = next.sendDeviceInfo
+            p[Keys.HWID_SEND_LOCALE] = next.sendLocale
+            p[Keys.HWID_DEVICE_MODEL_OVERRIDE] = HwidConfig.sanitizeHeaderValue(next.deviceModelOverride)
+            p[Keys.SUBSCRIPTION_USER_AGENT] = HwidConfig.sanitizeHeaderValue(next.userAgent)
+                .ifBlank { HwidConfig.DEFAULT_USER_AGENT }
+        }
+    }
+
+    suspend fun regenerateHwid(): String {
+        val fresh = HwidConfig.generateRandomHwid()
+        context.hasuapDataStore.edit { it[Keys.HWID_VALUE] = fresh }
+        return fresh
+    }
+
+    suspend fun setTunnelMode(mode: TunnelMode) {
+        context.hasuapDataStore.edit { it[Keys.TUNNEL_MODE] = mode.key }
+    }
+
+    suspend fun updateStealth(transform: (StealthKeepAliveConfig) -> StealthKeepAliveConfig): StealthKeepAliveConfig {
+        var result = StealthKeepAliveConfig()
+        context.hasuapDataStore.edit { p ->
+            val current = readStealth(p)
+            val next = transform(current)
+            val cleanPort = next.proxyPort.coerceIn(
+                StealthKeepAliveConfig.MIN_PROXY_PORT,
+                StealthKeepAliveConfig.MAX_PROXY_PORT
+            )
+            val sanitized = next.copy(proxyPort = cleanPort)
+            p[Keys.TUNNEL_MODE] = sanitized.tunnelMode.key
+            p[Keys.PROXY_PORT] = sanitized.proxyPort
+            p[Keys.ALLOW_LAN] = sanitized.allowLan
+            p[Keys.EXCLUDE_FROM_RECENTS] = sanitized.excludeFromRecents
+            p[Keys.BLOCK_SCREENSHOTS] = sanitized.blockScreenshots
+            p[Keys.DISCREET_NOTIFICATION] = sanitized.discreetNotification
+            p[Keys.ROOT_GLOBAL_PROXY] = sanitized.rootGlobalProxy
+            p[Keys.HOLD_WAKELOCK] = sanitized.holdWakeLock
+            p[Keys.CORE_MEMORY_LIMIT] = sanitized.coreMemoryLimit
+            p[Keys.KEEP_ALIVE_ON_SWIPE] = sanitized.keepAliveOnSwipe
+            p[Keys.ROOT_OOM_PROTECT] = sanitized.rootOomProtect
+            result = sanitized
+        }
+        return result
+    }
+}

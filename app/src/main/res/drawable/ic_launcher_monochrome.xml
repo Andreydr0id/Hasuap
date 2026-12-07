@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.68"
+        android:scaleY="0.68">
+        <!-- Signal waves -->
+        <path
+            android:pathData="M258.781,231.013C254.654,221.951 253.328,211.864 254.971,202.043C256.613,192.222 261.151,183.116 268.002,175.89C274.853,168.665 283.706,163.649 293.425,161.487C303.145,159.324 313.289,160.113 322.557,163.751C331.826,167.39 339.797,173.713 345.449,181.911C351.101,190.109 354.177,199.807 354.282,209.764C354.388,219.72 351.518,229.482 346.041,237.797C340.563,246.112 332.728,252.603 323.539,256.437"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="16" />
+        <path
+            android:pathData="M231.137,242.582C223.557,227.349 220.781,210.173 223.178,193.327C225.575,176.482 233.031,160.761 244.56,148.247C256.088,135.732 271.145,127.014 287.738,123.246C304.331,119.478 321.676,120.837 337.479,127.145C353.282,133.452 366.797,144.41 376.235,158.568C385.673,172.726 390.588,189.416 390.331,206.429C390.074,223.443 384.656,239.977 374.795,253.843C364.934,267.709 351.094,278.254 335.108,284.081"
+            android:strokeAlpha="0.65"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="16" />
+        <path
+            android:pathData="M204.492,254.204C193.198,232.869 188.718,208.583 191.658,184.623C194.598,160.663 204.817,138.18 220.934,120.209C237.052,102.238 258.293,89.6423 281.794,84.1215C305.294,78.6008 329.922,80.4204 352.356,89.3351C374.79,98.2497 393.95,113.83 407.251,133.975C420.552,154.12 427.355,177.86 426.742,201.992C426.129,226.125 418.129,249.488 403.821,268.931C389.514,288.375 369.587,302.962 346.729,310.725"
+            android:strokeAlpha="0.35"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="16" />
+        <!-- Bowl silhouette -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M76,317.058C76,459.5 326,459.5 326,317.058H76Z" />
+        <path
+            android:fillAlpha="0.55"
+            android:fillColor="#FFFFFF"
+            android:pathData="M201,352C264,352 316,336 316,317.058C316,298 264,282 201,282C138,282 86,298 86,317.058C86,336 138,352 201,352Z" />
+        <!-- Antenna spoon & tip -->
+        <path
+            android:pathData="M204.148,322.624L305.923,212.334"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="18" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M307.317,228.273C316.12,227.503 322.632,219.742 321.862,210.939C321.092,202.136 313.331,195.624 304.528,196.394C295.725,197.165 289.213,204.925 289.984,213.728C290.754,222.531 298.514,229.043 307.317,228.273Z" />
+    </group>
+</vector>

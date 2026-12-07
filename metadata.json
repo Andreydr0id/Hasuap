@@ -1,0 +1,6 @@
+{
+  "name": "Hasuap",
+  "description": "Open-source Android VPN client with sing-box protocol support, VLESS/Reality, Hiddify-style auto-selection, Incy-style presets, TLS tricks, Cloudflare WARP, config export, and Google cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

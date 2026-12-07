@@ -1,0 +1,133 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile metadata isolated per user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "displayName": { "type": "string", "description": "User display name from Google Sign-In." },
+        "photoUrl": { "type": "string", "description": "Optional profile photo URL." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "VpnProfile": {
+      "title": "VpnProfile",
+      "description": "Individual VPN outbound node (VLESS/Reality, VMess, Trojan, Shadowsocks, Hysteria2, WireGuard/WARP).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display label for the server node." },
+        "protocol": { "type": "string", "enum": ["vless", "vmess", "trojan", "shadowsocks", "hysteria2", "wireguard", "warp"], "description": "sing-box outbound protocol identifier." },
+        "address": { "type": "string", "description": "Server hostname or IP address." },
+        "port": { "type": "integer", "description": "Server port 1..65535." },
+        "uuid": { "type": "string", "description": "UUID, password, or WireGuard private key." },
+        "flow": { "type": "string", "description": "Optional VLESS flow (e.g. xtls-rprx-vision)." },
+        "security": { "type": "string", "enum": ["none", "tls", "reality"], "description": "Transport security mode." },
+        "sni": { "type": "string", "description": "TLS or Reality Server Name Indication." },
+        "fingerprint": { "type": "string", "description": "uTLS ClientHello fingerprint." },
+        "publicKey": { "type": "string", "description": "Reality pbk or WireGuard peer public key." },
+        "shortId": { "type": "string", "description": "Reality shortId (sid)." },
+        "spiderX": { "type": "string", "description": "Reality spiderX path (spx)." },
+        "transport": { "type": "string", "enum": ["tcp", "ws", "grpc", "httpupgrade", "h2", "xhttp", "udp"], "description": "Underlying transport protocol." },
+        "transportPath": { "type": "string", "description": "WebSocket/HTTP path." },
+        "transportHost": { "type": "string", "description": "HTTP Host header override." },
+        "serviceName": { "type": "string", "description": "gRPC service name." },
+        "alpn": { "type": "string", "description": "Comma-separated ALPN values." },
+        "allowInsecure": { "type": "boolean", "description": "Allow unverified TLS certificates." },
+        "extraParams": { "type": "object", "description": "Optional protocol-specific string parameters." },
+        "subscriptionId": { "type": "string", "description": "Optional parent subscription document ID." },
+        "rawUri": { "type": "string", "description": "Original or reconstructed share URI." },
+        "favorite": { "type": "boolean", "description": "Whether node is starred by the user." },
+        "lastPingMs": { "type": "integer", "description": "Last measured latency in ms (-1 = untested, -2 = timeout)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["name", "protocol", "address", "port", "uuid", "flow", "security", "sni", "fingerprint", "publicKey", "shortId", "spiderX", "transport", "transportPath", "transportHost", "serviceName", "alpn", "allowInsecure", "rawUri", "favorite", "lastPingMs", "createdAt", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Remote VPN subscription URL with parsed usage headers.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Subscription display title." },
+        "url": { "type": "string", "description": "HTTPS subscription source URL." },
+        "autoUpdateHours": { "type": "integer", "description": "Auto-refresh interval in hours (0 = manual)." },
+        "uploadBytes": { "type": "integer", "description": "Reported upload traffic bytes." },
+        "downloadBytes": { "type": "integer", "description": "Reported download traffic bytes." },
+        "totalBytes": { "type": "integer", "description": "Reported traffic quota bytes." },
+        "expireEpochSec": { "type": "integer", "description": "Subscription expiry Unix epoch seconds." },
+        "nodeCount": { "type": "integer", "description": "Number of imported nodes." },
+        "lastUpdatedEpochSec": { "type": "integer", "description": "Last successful refresh Unix epoch seconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["name", "url", "autoUpdateHours", "uploadBytes", "downloadBytes", "totalBytes", "expireEpochSec", "nodeCount", "lastUpdatedEpochSec", "createdAt", "updatedAt"]
+    },
+    "RoutingRule": {
+      "title": "RoutingRule",
+      "description": "Custom sing-box domain, IP CIDR, or port routing rule.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "description": "Friendly description of the rule." },
+        "matchType": { "type": "string", "enum": ["domain", "domain_suffix", "domain_keyword", "ip_cidr", "port"], "description": "sing-box rule matcher field." },
+        "pattern": { "type": "string", "description": "Target domain, CIDR, or port value." },
+        "action": { "type": "string", "enum": ["proxy", "direct", "block"], "description": "Routing action." },
+        "enabled": { "type": "boolean", "description": "Whether the rule is active." },
+        "priority": { "type": "integer", "description": "Sort priority integer." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["label", "matchType", "pattern", "action", "enabled", "priority", "createdAt", "updatedAt"]
+    },
+    "TunnelSettings": {
+      "title": "TunnelSettings",
+      "description": "Cloud-synced sing-box core, Hiddify auto-select, TLS tricks, WARP, routing preset, DNS, and split-tunneling configuration.",
+      "type": "object",
+      "properties": {
+        "selectionMode": { "type": "string", "enum": ["urltest", "fallback", "manual"], "description": "Hiddify-style outbound selection mode." },
+        "activePreset": { "type": "string", "enum": ["balanced", "anti_dpi", "warp_chain", "regional", "global", "custom"], "description": "Incy-style quick preset." },
+        "urlTestEndpoint": { "type": "string", "description": "HTTP URL for latency/urltest probes." },
+        "urlTestIntervalSec": { "type": "integer", "description": "Interval between urltest probes in seconds." },
+        "urlTestToleranceMs": { "type": "integer", "description": "Tolerance delta in ms before switching nodes." },
+        "tlsConfig": { "type": "object", "description": "TLS tricks configuration map (fragment, padding, mixedSni, utls, ech, mux)." },
+        "warpConfig": { "type": "object", "description": "Cloudflare WARP WireGuard configuration map." },
+        "routingFlags": { "type": "object", "description": "Quick routing preset boolean flags." },
+        "splitTunnelMode": { "type": "string", "enum": ["all", "bypass", "only"], "description": "Per-app VPN split tunneling mode." },
+        "splitTunnelPackages": { "type": "array", "description": "Bounded list of up to 300 Android package names." },
+        "dnsRemote": { "type": "string", "description": "Remote DNS resolver URL." },
+        "dnsDirect": { "type": "string", "description": "Direct/domestic DNS resolver URL." },
+        "fakeIp": { "type": "boolean", "description": "Enable sing-box FakeIP DNS." },
+        "tunStack": { "type": "string", "enum": ["system", "gvisor", "mixed"], "description": "TUN network stack implementation." },
+        "mtu": { "type": "integer", "description": "TUN MTU size (1200..9000)." },
+        "ipv6Mode": { "type": "string", "enum": ["disable", "prefer_ipv4", "prefer_ipv6", "ipv4_only"], "description": "IPv6 routing preference." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["selectionMode", "activePreset", "urlTestEndpoint", "urlTestIntervalSec", "urlTestToleranceMs", "tlsConfig", "warpConfig", "routingFlags", "splitTunnelMode", "splitTunnelPackages", "dnsRemote", "dnsDirect", "fakeIp", "tunStack", "mtu", "ipv6Mode", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/VpnProfile" },
+      "description": "User's synced VPN server profiles."
+    },
+    "/users/{userId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "User's remote subscription URLs and traffic quota metadata."
+    },
+    "/users/{userId}/routingRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/RoutingRule" },
+      "description": "User's custom sing-box routing rules."
+    },
+    "/users/{userId}/settings/{docId}": {
+      "schema": { "$ref": "#/entities/TunnelSettings" },
+      "description": "Singleton settings document ('config') storing TLS tricks, WARP, routing flags, DNS, and split-tunneling."
+    }
+  }
+}

@@ -1,0 +1,305 @@
+package com.example.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.i18n.LocalStrings
+import com.example.model.CoreEngineStatus
+import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.MonoTextStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+fun formatBytes(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L).toDouble()
+    return when {
+        b < 1024 -> "${b.toLong()} B"
+        b < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", b / 1024.0)
+        b < 1024.0 * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fun formatSpeed(bytesPerSec: Long): String = "${formatBytes(bytesPerSec)}/s"
+
+fun formatDuration(elapsedMs: Long): String {
+    val sec = (elapsedMs / 1000L).coerceAtLeast(0L)
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    val s = sec % 60
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}
+
+fun formatEpochDate(epochSec: Long): String {
+    if (epochSec <= 0L) return "—"
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochSec * 1000L))
+}
+
+@Composable
+fun PingBadge(
+    pingMs: Int,
+    isTesting: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalStrings.current
+    val semantic = LocalSemanticColors.current
+    val (bg, fg, label) = when {
+        isTesting -> Triple(
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            ""
+        )
+        pingMs in 1..120 -> Triple(
+            semantic.pingFast.copy(alpha = 0.14f),
+            semantic.pingFast,
+            "${pingMs} ms"
+        )
+        pingMs in 121..300 -> Triple(
+            semantic.pingMedium.copy(alpha = 0.14f),
+            semantic.pingMedium,
+            "${pingMs} ms"
+        )
+        pingMs > 300 -> Triple(
+            semantic.pingSlow.copy(alpha = 0.14f),
+            semantic.pingSlow,
+            "${pingMs} ms"
+        )
+        pingMs == -2 -> Triple(
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+            MaterialTheme.colorScheme.onErrorContainer,
+            strings.pingTimeout
+        )
+        else -> Triple(
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            strings.pingUntested
+        )
+    }
+
+    val content: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (isTesting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.6.dp,
+                    color = fg
+                )
+            } else if (pingMs > 0) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(fg)
+                )
+            }
+            if (label.isNotEmpty()) {
+                Text(
+                    text = label,
+                    style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                    color = fg,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            enabled = !isTesting,
+            modifier = modifier,
+            color = bg,
+            shape = RoundedCornerShape(10.dp),
+            content = content
+        )
+    } else {
+        Surface(
+            modifier = modifier,
+            color = bg,
+            shape = RoundedCornerShape(10.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun ProtocolPill(
+    text: String,
+    containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer
+) {
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Text(
+            text = text.uppercase(Locale.US),
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun SectionTitle(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        trailing?.invoke()
+    }
+}
+
+@Composable
+fun CoreEngineInfoDialog(
+    status: CoreEngineStatus,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalStrings.current
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = if (status == CoreEngineStatus.NATIVE_LIBBOX)
+                    Icons.Rounded.CheckCircle else Icons.Outlined.Memory,
+                contentDescription = strings.coreDialogTitle,
+                tint = if (status == CoreEngineStatus.NATIVE_LIBBOX)
+                    MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+            )
+        },
+        title = { Text(strings.coreDialogTitle) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (status == CoreEngineStatus.NATIVE_LIBBOX)
+                        strings.coreDialogNativeBody else strings.coreDialogControlBody,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        dismissButton = if (status != CoreEngineStatus.NATIVE_LIBBOX) {
+            {
+                TextButton(onClick = {
+                    clipboard.setText(
+                        AnnotatedString("gomobile bind -target=android -o libbox.aar ./experimental/libbox")
+                    )
+                }) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(strings.copy)
+                }
+            }
+        } else null,
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(strings.close) }
+        }
+    )
+}
+
+@Composable
+fun JsonPreviewDialog(
+    title: String,
+    json: String,
+    onCopied: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalStrings.current
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+        title = { Text(title, maxLines = 1) },
+        text = {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = json,
+                        style = MonoTextStyle,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                clipboard.setText(AnnotatedString(json))
+                onCopied()
+            }) {
+                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(strings.copy)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(strings.close) }
+        }
+    )
+}

@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Hasuap</string>
+    <string name="vpn_channel_name">VPN-подключение</string>
+    <string name="vpn_channel_description">Статус активного туннеля Hasuap sing-box и управление</string>
+    <string name="vpn_notification_connected">Подключено • %1$s</string>
+    <string name="vpn_notification_control_plane">Туннель активен (контрольный режим) • %1$s</string>
+    <string name="vpn_notification_disconnect">Отключить</string>
+</resources>

@@ -1,0 +1,330 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable zero-trust primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // --- Validation Blueprints ---
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             isOptionalString(data, 'photoUrl', 1000) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVpnProfile(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.protocol is string && data.protocol in ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'warp'] &&
+             data.address is string && data.address.size() >= 1 && data.address.size() <= 255 &&
+             data.port is int && data.port >= 1 && data.port <= 65535 &&
+             data.uuid is string && data.uuid.size() <= 512 &&
+             data.flow is string && data.flow.size() <= 64 &&
+             data.security is string && data.security in ['none', 'tls', 'reality'] &&
+             data.sni is string && data.sni.size() <= 255 &&
+             data.fingerprint is string && data.fingerprint.size() <= 64 &&
+             data.publicKey is string && data.publicKey.size() <= 256 &&
+             data.shortId is string && data.shortId.size() <= 64 &&
+             data.spiderX is string && data.spiderX.size() <= 256 &&
+             data.transport is string && data.transport in ['tcp', 'ws', 'grpc', 'httpupgrade', 'h2', 'xhttp', 'udp'] &&
+             data.transportPath is string && data.transportPath.size() <= 512 &&
+             data.transportHost is string && data.transportHost.size() <= 255 &&
+             data.serviceName is string && data.serviceName.size() <= 255 &&
+             data.alpn is string && data.alpn.size() <= 128 &&
+             data.allowInsecure is bool &&
+             (!('extraParams' in data) || data.extraParams == null || (data.extraParams is map && data.extraParams.size() <= 24)) &&
+             isOptionalString(data, 'subscriptionId', 128) &&
+             data.rawUri is string && data.rawUri.size() <= 4096 &&
+             data.favorite is bool &&
+             data.lastPingMs is int && data.lastPingMs >= -2 && data.lastPingMs <= 60000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSubscription(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.url is string && data.url.size() >= 8 && data.url.size() <= 2048 &&
+             data.autoUpdateHours is int && data.autoUpdateHours >= 0 && data.autoUpdateHours <= 720 &&
+             data.uploadBytes is int && data.uploadBytes >= 0 &&
+             data.downloadBytes is int && data.downloadBytes >= 0 &&
+             data.totalBytes is int && data.totalBytes >= 0 &&
+             data.expireEpochSec is int && data.expireEpochSec >= 0 &&
+             data.nodeCount is int && data.nodeCount >= 0 && data.nodeCount <= 5000 &&
+             data.lastUpdatedEpochSec is int && data.lastUpdatedEpochSec >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoutingRule(data) {
+      return data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+             data.matchType is string && data.matchType in ['domain', 'domain_suffix', 'domain_keyword', 'ip_cidr', 'port'] &&
+             data.pattern is string && data.pattern.size() >= 1 && data.pattern.size() <= 255 &&
+             data.action is string && data.action in ['proxy', 'direct', 'block'] &&
+             data.enabled is bool &&
+             data.priority is int && data.priority >= 0 && data.priority <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTlsConfig(m) {
+      return m is map && m.size() <= 20 &&
+             m.keys().hasOnly([
+               'fragmentEnabled', 'fragmentPackets', 'fragmentLength', 'fragmentInterval',
+               'recordFragmentEnabled', 'mixedCaseSni', 'paddingEnabled', 'paddingSize',
+               'utlsFingerprint', 'echEnabled', 'echConfig', 'alpn', 'allowInsecure',
+               'muxEnabled', 'muxProtocol', 'muxMaxStreams', 'muxPadding', 'brutalEnabled',
+               'brutalUpMbps', 'brutalDownMbps'
+             ]);
+    }
+
+    function isValidWarpConfig(m) {
+      return m is map && m.size() <= 20 &&
+             m.keys().hasOnly([
+               'enabled', 'mode', 'endpoint', 'privateKey', 'peerPublicKey',
+               'ipv4', 'ipv6', 'reserved', 'clientId', 'licenseKey', 'mtu',
+               'noiseEnabled', 'noiseMode', 'noiseCount', 'noiseSize', 'noiseDelay'
+             ]);
+    }
+
+    function isValidRoutingFlags(m) {
+      return m is map && m.size() <= 10 &&
+             m.keys().hasOnly([
+               'bypassLan', 'bypassRegion', 'blockAds', 'blockQuic', 'globalProxy', 'regionCode'
+             ]);
+    }
+
+    function isValidTunnelSettings(data) {
+      return data.selectionMode is string && data.selectionMode in ['urltest', 'fallback', 'manual'] &&
+             data.activePreset is string && data.activePreset in ['balanced', 'anti_dpi', 'warp_chain', 'regional', 'global', 'custom'] &&
+             data.urlTestEndpoint is string && data.urlTestEndpoint.size() >= 8 && data.urlTestEndpoint.size() <= 512 &&
+             data.urlTestIntervalSec is int && data.urlTestIntervalSec >= 30 && data.urlTestIntervalSec <= 86400 &&
+             data.urlTestToleranceMs is int && data.urlTestToleranceMs >= 10 && data.urlTestToleranceMs <= 5000 &&
+             isValidTlsConfig(data.tlsConfig) &&
+             isValidWarpConfig(data.warpConfig) &&
+             isValidRoutingFlags(data.routingFlags) &&
+             data.splitTunnelMode is string && data.splitTunnelMode in ['all', 'bypass', 'only'] &&
+             data.splitTunnelPackages is list && data.splitTunnelPackages.size() <= 300 &&
+             (data.splitTunnelPackages.size() == 0 || data.splitTunnelPackages[0] is string) &&
+             data.dnsRemote is string && data.dnsRemote.size() >= 3 && data.dnsRemote.size() <= 255 &&
+             data.dnsDirect is string && data.dnsDirect.size() >= 3 && data.dnsDirect.size() <= 255 &&
+             data.fakeIp is bool &&
+             data.tunStack is string && data.tunStack in ['system', 'gvisor', 'mixed'] &&
+             data.mtu is int && data.mtu >= 1200 && data.mtu <= 9000 &&
+             data.ipv6Mode is string && data.ipv6Mode in ['disable', 'prefer_ipv4', 'prefer_ipv6', 'ipv4_only'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // VPN server profiles
+      match /profiles/{profileId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(profileId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(profileId) &&
+                         incoming().keys().hasAll([
+                           'name', 'protocol', 'address', 'port', 'uuid', 'flow', 'security',
+                           'sni', 'fingerprint', 'publicKey', 'shortId', 'spiderX', 'transport',
+                           'transportPath', 'transportHost', 'serviceName', 'alpn', 'allowInsecure',
+                           'rawUri', 'favorite', 'lastPingMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'name', 'protocol', 'address', 'port', 'uuid', 'flow', 'security',
+                           'sni', 'fingerprint', 'publicKey', 'shortId', 'spiderX', 'transport',
+                           'transportPath', 'transportHost', 'serviceName', 'alpn', 'allowInsecure',
+                           'extraParams', 'subscriptionId', 'rawUri', 'favorite', 'lastPingMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVpnProfile(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(profileId) &&
+                         isValidVpnProfile(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Action: Ping / Latency update
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastPingMs', 'updatedAt']) ||
+                           // Action: Toggle favorite
+                           incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt']) ||
+                           // Action: Edit full profile parameters
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'protocol', 'address', 'port', 'uuid', 'flow', 'security',
+                             'sni', 'fingerprint', 'publicKey', 'shortId', 'spiderX', 'transport',
+                             'transportPath', 'transportHost', 'serviceName', 'alpn', 'allowInsecure',
+                             'extraParams', 'subscriptionId', 'rawUri', 'favorite', 'lastPingMs', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(profileId);
+      }
+
+      // Remote URL subscriptions
+      match /subscriptions/{subId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(subId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(subId) &&
+                         incoming().keys().hasAll([
+                           'name', 'url', 'autoUpdateHours', 'uploadBytes', 'downloadBytes',
+                           'totalBytes', 'expireEpochSec', 'nodeCount', 'lastUpdatedEpochSec',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'name', 'url', 'autoUpdateHours', 'uploadBytes', 'downloadBytes',
+                           'totalBytes', 'expireEpochSec', 'nodeCount', 'lastUpdatedEpochSec',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSubscription(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(subId) &&
+                         isValidSubscription(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Action: Refresh subscription telemetry
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'uploadBytes', 'downloadBytes', 'totalBytes', 'expireEpochSec',
+                             'nodeCount', 'lastUpdatedEpochSec', 'updatedAt'
+                           ]) ||
+                           // Action: Edit subscription details
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'url', 'autoUpdateHours', 'uploadBytes', 'downloadBytes',
+                             'totalBytes', 'expireEpochSec', 'nodeCount', 'lastUpdatedEpochSec', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(subId);
+      }
+
+      // Custom sing-box routing rules
+      match /routingRules/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(ruleId) &&
+                         incoming().keys().hasAll([
+                           'label', 'matchType', 'pattern', 'action', 'enabled', 'priority',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'label', 'matchType', 'pattern', 'action', 'enabled', 'priority',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRoutingRule(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(ruleId) &&
+                         isValidRoutingRule(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Action: Toggle enabled state
+                           incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt']) ||
+                           // Action: Edit rule definition
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'label', 'matchType', 'pattern', 'action', 'enabled', 'priority', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
+      }
+
+      // Singleton tunnel configuration document ('config')
+      match /settings/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'config';
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         docId == 'config' &&
+                         incoming().keys().hasAll([
+                           'selectionMode', 'activePreset', 'urlTestEndpoint', 'urlTestIntervalSec',
+                           'urlTestToleranceMs', 'tlsConfig', 'warpConfig', 'routingFlags',
+                           'splitTunnelMode', 'splitTunnelPackages', 'dnsRemote', 'dnsDirect',
+                           'fakeIp', 'tunStack', 'mtu', 'ipv6Mode', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'selectionMode', 'activePreset', 'urlTestEndpoint', 'urlTestIntervalSec',
+                           'urlTestToleranceMs', 'tlsConfig', 'warpConfig', 'routingFlags',
+                           'splitTunnelMode', 'splitTunnelPackages', 'dnsRemote', 'dnsDirect',
+                           'fakeIp', 'tunStack', 'mtu', 'ipv6Mode', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTunnelSettings(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         docId == 'config' &&
+                         isValidTunnelSettings(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'selectionMode', 'activePreset', 'urlTestEndpoint', 'urlTestIntervalSec',
+                           'urlTestToleranceMs', 'tlsConfig', 'warpConfig', 'routingFlags',
+                           'splitTunnelMode', 'splitTunnelPackages', 'dnsRemote', 'dnsDirect',
+                           'fakeIp', 'tunStack', 'mtu', 'ipv6Mode', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && docId == 'config';
+      }
+    }
+  }
+}

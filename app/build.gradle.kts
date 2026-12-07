@@ -25,7 +25,7 @@ android {
     .getOrElse(false)
 
   defaultConfig {
-    applicationId = "com.aistudio.hasuap.vkmrqt"
+    applicationId = "app.hasuap.com"
     minSdk = 24
     targetSdk = 36
     versionCode = ciVersionCode ?: 1

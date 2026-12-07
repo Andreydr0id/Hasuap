@@ -47,7 +47,7 @@ object SingBoxConfigCompiler {
         selectedProfileId: String?,
         settings: TunnelSettings,
         rules: List<RoutingRule>,
-        selfPackageName: String = "com.aistudio.hasuap.vkmrqt",
+        selfPackageName: String = "app.hasuap.com",
         includeRemoteRuleSets: Boolean = false,
         localRuleSetPaths: Map<String, String> = emptyMap(),
         includeTunInbound: Boolean = true,

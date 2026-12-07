@@ -214,7 +214,7 @@ class HasuapCoreTest {
         val excluded = tunIn.getJSONArray("exclude_package")
         val excludedList = (0 until excluded.length()).map { excluded.getString(it) }
         assertTrue(excludedList.contains("com.bank.app"))
-        assertTrue(excludedList.contains("com.aistudio.hasuap.vkmrqt"))
+        assertTrue(excludedList.contains("app.hasuap.com"))
 
         // Round-trip sing-box JSON import picks up outbound nodes
         val imported = UriParser.parseSingBoxJson(compiled.json)

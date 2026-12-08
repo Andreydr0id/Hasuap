@@ -13,9 +13,13 @@ import com.example.core.ConfigBackupManager
 import com.example.core.LatencyProber
 import com.example.core.LiveLogBuffer
 import com.example.core.QrCodeUtils
+import com.example.core.ServerMatchStatus
+import com.example.core.ServerServiceMatchResult
 import com.example.core.ServiceCheckResult
 import com.example.core.ServiceCheckStatus
 import com.example.core.ServiceReachabilityChecker
+import com.example.core.ServiceServerMatcher
+import com.example.core.ServiceTarget
 import com.example.core.SingBoxConfigCompiler
 import com.example.core.SubscriptionFetcher
 import com.example.core.UriParser
@@ -97,6 +101,39 @@ data class ServiceCheckUiState(
     val hasResults: Boolean get() = completedCount > 0
 }
 
+data class ServicePickerUiState(
+    val isOpen: Boolean = false,
+    val selectedTargetId: String = ServiceReachabilityChecker.targets.first().id,
+    val customUrlInput: String = "",
+    val customUrlError: Boolean = false,
+    val activeTarget: ServiceTarget = ServiceReachabilityChecker.targets.first(),
+    val scopeKey: String = SCOPE_ALL,
+    val isScanning: Boolean = false,
+    val hasScanned: Boolean = false,
+    val results: List<ServerServiceMatchResult> = emptyList()
+) {
+    val totalCount: Int get() = results.size
+    val completedCount: Int
+        get() = results.count {
+            it.status == ServerMatchStatus.AVAILABLE ||
+                it.status == ServerMatchStatus.GEO_BLOCKED ||
+                it.status == ServerMatchStatus.BLOCKED
+        }
+    val availableCount: Int get() = results.count { it.status == ServerMatchStatus.AVAILABLE }
+    val geoBlockedCount: Int get() = results.count { it.status == ServerMatchStatus.GEO_BLOCKED }
+    val blockedCount: Int get() = results.count { it.status == ServerMatchStatus.BLOCKED }
+    val bestResult: ServerServiceMatchResult?
+        get() = results
+            .filter { it.status == ServerMatchStatus.AVAILABLE && it.latencyMs > 0 }
+            .minByOrNull { it.latencyMs }
+            ?: results.firstOrNull { it.status == ServerMatchStatus.AVAILABLE }
+
+    companion object {
+        const val SCOPE_ALL = "all"
+        const val SCOPE_FAVORITES = "fav"
+    }
+}
+
 class HasuapViewModel(
     private val appContext: Context,
     private val repository: HasuapDataRepository,
@@ -121,6 +158,10 @@ class HasuapViewModel(
     private val _serviceCheckState = MutableStateFlow(ServiceCheckUiState())
     val serviceCheckState: StateFlow<ServiceCheckUiState> = _serviceCheckState.asStateFlow()
     private var serviceCheckJob: Job? = null
+
+    private val _servicePickerState = MutableStateFlow(ServicePickerUiState())
+    val servicePickerState: StateFlow<ServicePickerUiState> = _servicePickerState.asStateFlow()
+    private var servicePickerJob: Job? = null
 
     private val _isRefreshingSubs = MutableStateFlow(false)
     val isRefreshingSubs: StateFlow<Boolean> = _isRefreshingSubs.asStateFlow()
@@ -244,6 +285,7 @@ class HasuapViewModel(
             "Hasuap",
             "Session initialized (mode=$modeTag, engine=${coreStatus.value.name}, xray=${if (xrayReady) "ready" else "unavailable"})"
         )
+        LatencyProber.init(appContext)
         viewModelScope.launch {
             prefsRepo.ensureHwidInitialized()
         }
@@ -261,20 +303,22 @@ class HasuapViewModel(
                 when (state) {
                     ConnectionState.CONNECTED -> {
                         if (prevState != ConnectionState.CONNECTED) {
-                            // Clear previous reading and quietly measure real tunnel delay once connected
-                            _activePingState.value = ActivePingState()
+                            // Refresh direct server latency quietly once connected
                             scheduleAutoActivePing()
                         }
                     }
                     ConnectionState.CONNECTING, ConnectionState.TESTING -> {
                         activePingJob?.cancel()
-                        _activePingState.value = ActivePingState()
+                        val cur = _activePingState.value
+                        if (cur.isTesting) {
+                            _activePingState.value = cur.copy(isTesting = false)
+                        }
                     }
                     ConnectionState.DISCONNECTED, ConnectionState.ERROR -> {
                         activePingJob?.cancel()
                         val cur = _activePingState.value
-                        if (cur.isTesting || cur.viaTunnel) {
-                            _activePingState.value = ActivePingState()
+                        if (cur.isTesting) {
+                            _activePingState.value = cur.copy(isTesting = false)
                         }
                     }
                 }
@@ -585,14 +629,12 @@ class HasuapViewModel(
 
         val targetKey = if (isPureWarp) "warp:${cfg.warpConfig.endpoint}" else profile!!.id
         val targetLabel = if (isPureWarp) "WARP (${cfg.warpConfig.endpoint})" else profile!!.name
-        val isConnected = connectionState.value == ConnectionState.CONNECTED
-        val canUseTunnelProxy = isConnected && HasuapVpnService.mixedProxyActive.value
 
         _activePingState.value = ActivePingState(
             pingMs = _activePingState.value.takeIf { it.targetKey == targetKey }?.pingMs
                 ?: LatencyProber.PING_UNTESTED,
             isTesting = true,
-            viaTunnel = canUseTunnelProxy,
+            viaTunnel = false,
             targetKey = targetKey
         )
         if (!isPureWarp && profile != null && profile.id.isNotBlank()) {
@@ -600,12 +642,8 @@ class HasuapViewModel(
         }
 
         try {
-            val ms = if (canUseTunnelProxy) {
-                LatencyProber.measureViaLocalProxy(
-                    urlStr = cfg.urlTestEndpoint,
-                    proxyPort = HasuapVpnService.activeMixedPort.value
-                )
-            } else if (isPureWarp) {
+            // Always measure server latency directly over the physical network (never through proxy/tunnel)
+            val ms = if (isPureWarp) {
                 val host = LatencyProber.extractHostFromEndpoint(cfg.warpConfig.endpoint)
                 if (host.isNotBlank()) {
                     LatencyProber.measureTcpEndpoint(host, 443, 2500)
@@ -623,13 +661,12 @@ class HasuapViewModel(
             _activePingState.value = ActivePingState(
                 pingMs = ms,
                 isTesting = false,
-                viaTunnel = canUseTunnelProxy,
+                viaTunnel = false,
                 targetKey = targetKey
             )
 
-            val modeLabel = if (canUseTunnelProxy) "HTTP via tunnel" else "TCP/TLS"
             val resultLabel = if (ms > 0) "${ms}ms" else "timeout"
-            LiveLogBuffer.i("UrlTest", "Active [$targetLabel]: $resultLabel ($modeLabel)")
+            LiveLogBuffer.i("UrlTest", "Active [$targetLabel]: $resultLabel (direct TCP/TLS)")
             if (userInitiated && ms <= 0) {
                 emitMessage(currentStrings().msgActivePingTimeout)
             }
@@ -650,7 +687,7 @@ class HasuapViewModel(
             val ms = LatencyProber.measureProfile(profile)
             repository.updateProfilePing(profile.id, ms)
             _pingingIds.value = _pingingIds.value - profile.id
-            if (activeProfile.value?.id == profile.id && connectionState.value != ConnectionState.CONNECTED) {
+            if (activeProfile.value?.id == profile.id) {
                 _activePingState.value = ActivePingState(
                     pingMs = ms,
                     isTesting = false,
@@ -658,7 +695,7 @@ class HasuapViewModel(
                     targetKey = profile.id
                 )
             }
-            LiveLogBuffer.d("UrlTest", "${profile.name}: ${if (ms > 0) "${ms}ms" else "timeout"}")
+            LiveLogBuffer.d("UrlTest", "${profile.name}: ${if (ms > 0) "${ms}ms" else "timeout"} (direct)")
         }
     }
 
@@ -670,6 +707,16 @@ class HasuapViewModel(
             try {
                 val results = LatencyProber.measureAll(list)
                 repository.updateProfilePingsBatch(results)
+                activeProfile.value?.id?.let { activeId ->
+                    results[activeId]?.let { activeMs ->
+                        _activePingState.value = ActivePingState(
+                            pingMs = activeMs,
+                            isTesting = false,
+                            viaTunnel = false,
+                            targetKey = activeId
+                        )
+                    }
+                }
                 val reachable = results.values.count { it > 0 }
                 if (settings.value.selectionModeEnum != SelectionMode.MANUAL) {
                     val updated = list.map { it.copy(lastPingMs = results[it.id] ?: it.lastPingMs) }
@@ -808,6 +855,241 @@ class HasuapViewModel(
                 else -> result.failReason.name.lowercase()
             }
             LiveLogBuffer.d("ServiceCheck", "${target.name} [$mode]: $summary")
+        }
+    }
+
+    // --- Best Server Picker for a Specific Service ---
+
+    fun openServicePicker(initialServiceId: String? = null, autoStart: Boolean = false) {
+        val current = _servicePickerState.value
+        val resolvedTarget = initialServiceId?.let { id ->
+            ServiceReachabilityChecker.targets.firstOrNull { it.id == id }
+        }
+        val targetChanged = resolvedTarget != null && resolvedTarget.id != current.selectedTargetId
+        if (targetChanged) {
+            servicePickerJob?.cancel()
+            servicePickerJob = null
+        }
+        _servicePickerState.update { state ->
+            val targetId = resolvedTarget?.id ?: state.selectedTargetId
+            val targetObj = resolvedTarget ?: state.activeTarget
+            state.copy(
+                isOpen = true,
+                selectedTargetId = targetId,
+                activeTarget = targetObj,
+                customUrlError = false,
+                isScanning = if (targetChanged) false else state.isScanning,
+                hasScanned = if (targetChanged) false else state.hasScanned,
+                results = if (targetChanged) emptyList() else state.results
+            )
+        }
+        if (autoStart && profiles.value.isNotEmpty()) {
+            startServiceServerMatch()
+        }
+    }
+
+    fun closeServicePicker() {
+        stopServiceServerMatch()
+        _servicePickerState.update { it.copy(isOpen = false) }
+    }
+
+    fun selectServicePickerTarget(serviceId: String) {
+        val current = _servicePickerState.value
+        if (current.selectedTargetId == serviceId) return
+        stopServiceServerMatch()
+        val preset = ServiceReachabilityChecker.targets.firstOrNull { it.id == serviceId }
+        _servicePickerState.update { state ->
+            state.copy(
+                selectedTargetId = serviceId,
+                activeTarget = preset ?: state.activeTarget,
+                customUrlError = false,
+                hasScanned = false,
+                results = emptyList()
+            )
+        }
+    }
+
+    fun updateServicePickerCustomUrl(input: String) {
+        _servicePickerState.update {
+            it.copy(
+                customUrlInput = input,
+                customUrlError = false
+            )
+        }
+    }
+
+    fun selectServicePickerScope(scopeKey: String) {
+        if (_servicePickerState.value.scopeKey == scopeKey) return
+        stopServiceServerMatch()
+        _servicePickerState.update {
+            it.copy(
+                scopeKey = scopeKey,
+                hasScanned = false,
+                results = emptyList()
+            )
+        }
+    }
+
+    fun stopServiceServerMatch() {
+        servicePickerJob?.cancel()
+        servicePickerJob = null
+        _servicePickerState.update { state ->
+            state.copy(
+                isScanning = false,
+                results = ServiceServerMatcher.sortResults(
+                    state.results.map { item ->
+                        if (item.status == ServerMatchStatus.CHECKING) {
+                            item.copy(status = ServerMatchStatus.PENDING)
+                        } else {
+                            item
+                        }
+                    }
+                )
+            )
+        }
+    }
+
+    fun startServiceServerMatch() {
+        val state = _servicePickerState.value
+        val target: ServiceTarget = if (state.selectedTargetId == ServiceReachabilityChecker.CUSTOM_TARGET_ID) {
+            val parsed = ServiceReachabilityChecker.buildCustomTarget(state.customUrlInput)
+            if (parsed == null) {
+                _servicePickerState.update { it.copy(customUrlError = true) }
+                return
+            }
+            parsed
+        } else {
+            ServiceReachabilityChecker.targets.firstOrNull { it.id == state.selectedTargetId }
+                ?: ServiceReachabilityChecker.targets.first()
+        }
+
+        val allProfiles = profiles.value
+        val scoped = when (state.scopeKey) {
+            ServicePickerUiState.SCOPE_ALL -> allProfiles
+            ServicePickerUiState.SCOPE_FAVORITES -> allProfiles.filter { it.favorite }
+            else -> allProfiles.filter { it.subscriptionId == state.scopeKey }
+        }.ifEmpty {
+            if (state.scopeKey == ServicePickerUiState.SCOPE_ALL) emptyList() else allProfiles
+        }
+
+        if (scoped.isEmpty()) {
+            emitMessage(currentStrings().servicePickerNoServers)
+            return
+        }
+
+        servicePickerJob?.cancel()
+        val ordered = ServiceServerMatcher.orderCandidates(scoped, activeProfile.value?.id)
+        val initialRows = ordered.map { p ->
+            ServerServiceMatchResult(profile = p, status = ServerMatchStatus.PENDING)
+        }
+
+        _servicePickerState.update {
+            it.copy(
+                activeTarget = target,
+                customUrlError = false,
+                isScanning = true,
+                hasScanned = true,
+                results = initialRows
+            )
+        }
+
+        val cfg = settings.value
+        val currentActiveId = activeProfile.value?.id
+        servicePickerJob = viewModelScope.launch {
+            try {
+                ServiceServerMatcher.matchServers(
+                    context = appContext,
+                    target = target,
+                    profiles = ordered,
+                    settings = cfg,
+                    activeProfileId = currentActiveId
+                ) { updatedItem ->
+                    _servicePickerState.update { cur ->
+                        val replaced = cur.results.map { existing ->
+                            if (existing.profile.id == updatedItem.profile.id) updatedItem else existing
+                        }
+                        cur.copy(results = ServiceServerMatcher.sortResults(replaced))
+                    }
+                }
+                val finalState = _servicePickerState.value
+                val okCount = finalState.availableCount
+                val total = finalState.totalCount
+                LiveLogBuffer.i(
+                    "ServiceMatch",
+                    "Done for '${target.name}': available=$okCount, geo=${finalState.geoBlockedCount}, blocked=${finalState.blockedCount} / $total"
+                )
+                if (okCount > 0) {
+                    emitMessage(String.format(currentStrings().servicePickerDone, target.name, okCount, total))
+                } else {
+                    emitMessage(String.format(currentStrings().servicePickerDoneNone, target.name))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                _servicePickerState.update { cur ->
+                    cur.copy(
+                        isScanning = false,
+                        results = ServiceServerMatcher.sortResults(
+                            cur.results.map { item ->
+                                if (item.status == ServerMatchStatus.CHECKING) {
+                                    item.copy(status = ServerMatchStatus.PENDING)
+                                } else {
+                                    item
+                                }
+                            }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyMatchedServer(
+        profile: VpnProfile,
+        onRequestVpnPermission: (Intent) -> Unit
+    ) {
+        val targetName = _servicePickerState.value.activeTarget.name
+        stopServiceServerMatch()
+        _servicePickerState.update { it.copy(isOpen = false) }
+        viewModelScope.launch {
+            prefsRepo.setSelectedProfileId(profile.id)
+            val cfg = settings.value
+            val wasPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
+            val updated = if (cfg.selectionModeEnum != SelectionMode.MANUAL || wasPureWarp) {
+                cfg.copy(
+                    selectionMode = SelectionMode.MANUAL.key,
+                    warpConfig = if (wasPureWarp) cfg.warpConfig.copy(enabled = false) else cfg.warpConfig
+                ).also { repository.saveTunnelSettings(it) }
+            } else {
+                cfg
+            }
+            LiveLogBuffer.i("ServiceMatch", "Applied matched server '${profile.name}' for '$targetName'")
+            emitMessage(String.format(currentStrings().servicePickerSelectedMsg, profile.name, targetName))
+
+            val stealth = localPrefs.value.stealth
+            if (connectionState.value == ConnectionState.CONNECTED ||
+                stealth.tunnelMode == TunnelMode.PROXY
+            ) {
+                launchTunnelAfterPermission(
+                    overrideSettings = updated,
+                    overrideSelectedId = profile.id,
+                    overrideStealth = stealth,
+                    skipAutoProbe = true
+                )
+            } else {
+                val prepareIntent = VpnService.prepare(appContext)
+                if (prepareIntent != null) {
+                    _pendingVpnConnect.value = true
+                    onRequestVpnPermission(prepareIntent)
+                } else {
+                    launchTunnelAfterPermission(
+                        overrideSettings = updated,
+                        overrideSelectedId = profile.id,
+                        overrideStealth = stealth,
+                        skipAutoProbe = true
+                    )
+                }
+            }
         }
     }
 
@@ -1485,4 +1767,11 @@ class HasuapViewModel(
     }
 
     fun clearLogs() = LiveLogBuffer.clear()
+
+    override fun onCleared() {
+        servicePickerJob?.cancel()
+        serviceCheckJob?.cancel()
+        activePingJob?.cancel()
+        super.onCleared()
+    }
 }

@@ -86,10 +86,12 @@ import com.example.data.LocalVaultRepository
 import com.example.data.PreferencesRepository
 import com.example.i18n.LocalStrings
 import com.example.i18n.stringsFor
+import com.example.model.ConnectionState
 import com.example.model.IncyPreset
 import com.example.ui.DashboardScreen
 import com.example.ui.ProxiesScreen
 import com.example.ui.QrScannerDialog
+import com.example.ui.ServiceServerPickerSheet
 import com.example.ui.SettingsScreen
 import com.example.ui.SettingsSection
 import com.example.ui.TuningScreen
@@ -363,6 +365,7 @@ private fun HasuapApp(
     val pingingIds by vm.pingingIds.collectAsStateWithLifecycle()
     val activePingState by vm.activePingState.collectAsStateWithLifecycle()
     val serviceCheckState by vm.serviceCheckState.collectAsStateWithLifecycle()
+    val servicePickerState by vm.servicePickerState.collectAsStateWithLifecycle()
     val mixedProxyActive by vm.mixedProxyActive.collectAsStateWithLifecycle()
     val isRefreshingSubs by vm.isRefreshingSubs.collectAsStateWithLifecycle()
     val isRegisteringWarp by vm.isRegisteringWarp.collectAsStateWithLifecycle()
@@ -574,6 +577,9 @@ private fun HasuapApp(
                         onStopServiceCheck = vm::stopServiceCheck,
                         onCheckSingleService = vm::checkSingleService,
                         onServiceCheckPreferTunnelChange = vm::setServiceCheckPreferTunnel,
+                        onOpenServicePicker = { serviceId, autoStart ->
+                            vm.openServicePicker(serviceId, autoStart)
+                        },
                         onOpenQrScanner = { showDashboardQrScanner = true },
                         onOpenProxies = { selectedTab = 1 },
                         onOpenTuning = { selectedTab = 2 },
@@ -636,6 +642,7 @@ private fun HasuapApp(
                         },
                         onPingAll = vm::pingAllProfiles,
                         onPingSingle = vm::pingSingle,
+                        onOpenServicePicker = { vm.openServicePicker() },
                         onToggleFavorite = vm::toggleFavorite,
                         onSaveProfile = vm::saveProfile,
                         onDeleteProfile = vm::deleteProfile,
@@ -761,4 +768,23 @@ private fun HasuapApp(
             onDismiss = { showDashboardQrScanner = false }
         )
     }
+
+    ServiceServerPickerSheet(
+        state = servicePickerState,
+        profiles = profiles,
+        subscriptions = subscriptions,
+        activeProfileId = activeProfile?.id,
+        isConnected = connectionState == ConnectionState.CONNECTED,
+        onDismiss = vm::closeServicePicker,
+        onSelectTarget = vm::selectServicePickerTarget,
+        onCustomUrlChange = vm::updateServicePickerCustomUrl,
+        onSelectScope = vm::selectServicePickerScope,
+        onStartScan = vm::startServiceServerMatch,
+        onStopScan = vm::stopServiceServerMatch,
+        onApplyServer = { profile ->
+            vm.applyMatchedServer(profile) { intent ->
+                vpnPermissionLauncher.launch(intent)
+            }
+        }
+    )
 }

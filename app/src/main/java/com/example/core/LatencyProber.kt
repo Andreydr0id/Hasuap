@@ -1,5 +1,9 @@
 package com.example.core
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.example.model.SecurityMode
 import com.example.model.SelectionMode
 import com.example.model.VpnProfile
@@ -10,11 +14,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
-import java.net.URL
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -23,11 +27,23 @@ object LatencyProber {
     const val PING_UNTESTED = -1
     const val PING_TIMEOUT = -2
     private const val TIMEOUT_MS = 3500
-    private const val TUNNEL_TIMEOUT_MS = 5000
-    private const val DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
+    private val IPV4_LITERAL = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
+
+    @Volatile
+    private var appContext: Context? = null
 
     /**
-     * Real TCP connect (and TLS handshake check for TLS nodes) latency measurement.
+     * Registers the application context so latency probes explicitly resolve DNS and bind TCP
+     * sockets to the underlying non-VPN physical [Network] (Wi-Fi / Cellular), guaranteeing
+     * direct measurements even while a VPN tunnel or system proxy is active.
+     */
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    /**
+     * Direct TCP connect (and TLS handshake check for plain TLS nodes) latency measurement,
+     * always bypassing any active VPN tunnel, FakeIP DNS, and system/local proxy.
      * Returns RTT in milliseconds (1..60000) or [PING_TIMEOUT] (-2) when unreachable.
      */
     suspend fun measureProfile(profile: VpnProfile): Int = withContext(Dispatchers.IO) {
@@ -35,15 +51,20 @@ object LatencyProber {
         val port = profile.port.coerceIn(1, 65535)
         if (host.isBlank()) return@withContext PING_TIMEOUT
 
-        val startNs = System.nanoTime()
         return@withContext try {
-            Socket().use { socket ->
+            val physicalNet = findPhysicalNetwork()
+            val address = resolveDirect(host, physicalNet)
+            Socket(Proxy.NO_PROXY).use { socket ->
                 socket.tcpNoDelay = true
-                socket.connect(InetSocketAddress(host, port), TIMEOUT_MS)
+                if (physicalNet != null) {
+                    runCatching { physicalNet.bindSocket(socket) }
+                }
+                val startNs = System.nanoTime()
+                socket.connect(InetSocketAddress(address, port), TIMEOUT_MS)
                 val tcpMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
                     .toInt().coerceIn(1, 60000)
 
-                // For plain TLS (non-Reality) optionally measure handshake freshness if fast
+                // For plain TLS (non-Reality) measure handshake over the same bound direct socket
                 if (profile.securityEnum == SecurityMode.TLS && tcpMs < 1500) {
                     val sni = profile.sni.ifBlank { host }
                     runCatching {
@@ -63,55 +84,78 @@ object LatencyProber {
         }
     }
 
+    /**
+     * Direct TCP connect latency test to [host]:[port], bypassing any active VPN tunnel or proxy.
+     */
     suspend fun measureTcpEndpoint(host: String, port: Int, timeoutMs: Int = 2000): Int =
         withContext(Dispatchers.IO) {
-            val startNs = System.nanoTime()
+            val trimmed = host.trim()
+            if (trimmed.isEmpty() || port !in 1..65535) return@withContext PING_TIMEOUT
             try {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(host, port), timeoutMs)
+                val physicalNet = findPhysicalNetwork()
+                val address = resolveDirect(trimmed, physicalNet)
+                Socket(Proxy.NO_PROXY).use { socket ->
+                    socket.tcpNoDelay = true
+                    if (physicalNet != null) {
+                        runCatching { physicalNet.bindSocket(socket) }
+                    }
+                    val startNs = System.nanoTime()
+                    socket.connect(InetSocketAddress(address, port), timeoutMs)
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                        .toInt().coerceIn(1, 60000)
                 }
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-                    .toInt().coerceIn(1, 60000)
             } catch (_: Exception) {
                 PING_TIMEOUT
             }
         }
 
-    /**
-     * Real end-to-end HTTP latency test sent through the active local sing-box `mixed` inbound
-     * (`127.0.0.1:<proxyPort>`), verifying actual tunnel forwarding (including delegated Xray-core
-     * and Cloudflare WARP outbounds) without local DNS leaks.
-     */
-    suspend fun measureViaLocalProxy(
-        urlStr: String,
-        proxyPort: Int = SingBoxConfigCompiler.LOCAL_MIXED_PORT,
-        timeoutMs: Int = TUNNEL_TIMEOUT_MS
-    ): Int = withContext(Dispatchers.IO) {
-        val candidateUrl = urlStr.trim()
-            .takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
-            ?: DEFAULT_TEST_URL
-        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
-        var conn: HttpURLConnection? = null
-        val startNs = System.nanoTime()
-        return@withContext try {
-            conn = (URL(candidateUrl).openConnection(proxy) as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
-                setRequestProperty("Connection", "close")
-                setRequestProperty("User-Agent", "Hasuap/1.0")
-            }
-            val code = conn.responseCode
-            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-                .toInt().coerceIn(1, 60000)
-            if (code in 200..399) elapsed else PING_TIMEOUT
-        } catch (_: Exception) {
-            PING_TIMEOUT
-        } finally {
-            runCatching { conn?.disconnect() }
+    private fun resolveDirect(host: String, physicalNet: Network?): InetAddress {
+        val clean = host.trim('[', ']')
+        if (IPV4_LITERAL.matches(clean) || clean.contains(':')) {
+            return InetAddress.getByName(clean)
         }
+        val candidates = if (physicalNet != null) {
+            runCatching { physicalNet.getAllByName(clean) }.getOrNull()
+        } else {
+            null
+        } ?: InetAddress.getAllByName(clean)
+
+        // Filter out FakeIP addresses (198.18.0.0/15) if a fallback resolver ever returned one
+        val real = candidates.filterNot { isFakeIp(it) }.ifEmpty { candidates.toList() }
+        return real.firstOrNull { it is Inet4Address } ?: real.first()
+    }
+
+    private fun isFakeIp(addr: InetAddress): Boolean {
+        val bytes = addr.address
+        if (bytes.size == 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            return b0 == 198 && (b1 == 18 || b1 == 19)
+        }
+        return false
+    }
+
+    private fun findPhysicalNetwork(): Network? {
+        val ctx = appContext ?: return null
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        return runCatching {
+            val active = cm.activeNetwork
+            if (active != null) {
+                val caps = cm.getNetworkCapabilities(active)
+                if (caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) {
+                    return@runCatching active
+                }
+            }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            }
+        }.getOrNull()
     }
 
     /**
@@ -138,7 +182,7 @@ object LatencyProber {
         onNodeMeasured: (profileId: String, pingMs: Int) -> Unit = { _, _ -> }
     ): Map<String, Int> = coroutineScope {
         if (profiles.isEmpty()) return@coroutineScope emptyMap()
-        LiveLogBuffer.i("UrlTest", "Starting latency probe for ${profiles.size} nodes (concurrency=$concurrency)")
+        LiveLogBuffer.i("UrlTest", "Starting direct latency probe for ${profiles.size} nodes (concurrency=$concurrency)")
         val gate = Semaphore(concurrency)
         val pairs = profiles.map { profile ->
             async(Dispatchers.IO) {
@@ -150,7 +194,7 @@ object LatencyProber {
             }
         }.awaitAll()
         val reachable = pairs.count { it.second > 0 }
-        LiveLogBuffer.i("UrlTest", "Completed probe: $reachable/${profiles.size} reachable")
+        LiveLogBuffer.i("UrlTest", "Completed direct probe: $reachable/${profiles.size} reachable")
         pairs.toMap()
     }
 

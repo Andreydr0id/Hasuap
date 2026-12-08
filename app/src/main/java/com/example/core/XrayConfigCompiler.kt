@@ -188,6 +188,107 @@ object XrayConfigCompiler {
         )
     }
 
+    /**
+     * Compiles an isolated Xray-core probe configuration exposing one loopback HTTP (`CONNECT`)
+     * inbound per candidate [VpnProfile], mapped 1-to-1 via routing rules to its outbound.
+     * Used by [ServiceServerMatcher] to test real HTTPS reachability and geo-restrictions
+     * through each server in parallel without touching the active VPN tunnel.
+     */
+    fun compileHttpProbeBatch(
+        profiles: List<VpnProfile>,
+        tlsConfig: TlsTricksConfig
+    ): CompiledXrayBridge? {
+        val candidates = profiles.filter {
+            it.id.isNotBlank() &&
+                it.address.isNotBlank() &&
+                it.port in 1..65535 &&
+                isXraySupportedProtocol(it)
+        }
+        if (candidates.isEmpty()) return null
+
+        val ports = allocateLoopbackPorts(candidates.size)
+        if (ports.size != candidates.size) return null
+
+        val inbounds = JSONArray()
+        val outbounds = JSONArray()
+        val routingRules = JSONArray()
+        val portById = linkedMapOf<String, Int>()
+        val useFragment = tlsConfig.fragmentEnabled
+
+        candidates.forEachIndexed { idx, profile ->
+            val port = ports[idx]
+            val inTag = "http-probe-in-$idx"
+            val outTag = "xray-probe-out-$idx"
+            portById[profile.id] = port
+
+            inbounds.put(JSONObject().apply {
+                put("tag", inTag)
+                put("listen", "127.0.0.1")
+                put("port", port)
+                put("protocol", "http")
+                put("settings", JSONObject().apply {
+                    put("timeout", 15)
+                    put("allowTransparent", false)
+                })
+            })
+
+            outbounds.put(buildOutbound(profile, outTag, tlsConfig, useFragment))
+
+            routingRules.put(JSONObject().apply {
+                put("type", "field")
+                put("inboundTag", JSONArray().put(inTag))
+                put("outboundTag", outTag)
+            })
+        }
+
+        if (useFragment) {
+            outbounds.put(JSONObject().apply {
+                put("tag", "fragment-out")
+                put("protocol", "freedom")
+                put("settings", JSONObject().apply {
+                    put("domainStrategy", "UseIP")
+                    put("fragment", JSONObject().apply {
+                        put("packets", tlsConfig.fragmentPackets.ifBlank { "tlshello" })
+                        put("length", tlsConfig.fragmentLength.ifBlank { "10-20" })
+                        put("interval", tlsConfig.fragmentInterval.ifBlank { "10-20" })
+                    })
+                })
+            })
+        }
+
+        outbounds.put(JSONObject().apply {
+            put("tag", "direct")
+            put("protocol", "freedom")
+        })
+
+        val root = JSONObject().apply {
+            put("log", JSONObject().apply {
+                put("loglevel", "error")
+            })
+            put("dns", JSONObject().apply {
+                put("servers", JSONArray().apply {
+                    put("1.1.1.1")
+                    put("8.8.8.8")
+                    put("localhost")
+                })
+                put("queryStrategy", "UseIP")
+            })
+            put("inbounds", inbounds)
+            put("outbounds", outbounds)
+            put("routing", JSONObject().apply {
+                put("domainStrategy", "AsIs")
+                put("rules", routingRules)
+            })
+        }
+
+        return CompiledXrayBridge(
+            configJson = root.toString(2),
+            portByProfileId = portById,
+            ports = ports,
+            nodeCount = candidates.size
+        )
+    }
+
     private fun buildOutbound(
         profile: VpnProfile,
         tag: String,
@@ -430,7 +531,7 @@ object XrayConfigCompiler {
         return out
     }
 
-    private fun allocateLoopbackPorts(count: Int): List<Int> {
+    internal fun allocateLoopbackPorts(count: Int): List<Int> {
         val sockets = mutableListOf<ServerSocket>()
         return try {
             val loopback = InetAddress.getByName("127.0.0.1")

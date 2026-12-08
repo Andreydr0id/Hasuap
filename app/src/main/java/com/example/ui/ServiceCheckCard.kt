@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Card
@@ -57,6 +58,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,10 +93,12 @@ import com.example.viewmodel.ServiceCheckUiState
 fun ServiceCheckCard(
     state: ServiceCheckUiState,
     canUseTunnelProxy: Boolean,
+    hasServers: Boolean,
     onCheckAll: () -> Unit,
     onStopCheck: () -> Unit,
     onCheckSingle: (String) -> Unit,
     onPreferTunnelChange: (Boolean) -> Unit,
+    onFindBestServer: (serviceId: String?, autoStart: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
@@ -308,9 +312,17 @@ fun ServiceCheckCard(
                             rowItems.forEach { item ->
                                 ServiceStatusTile(
                                     result = item,
+                                    showFindButton = hasServers && (
+                                        item.status == ServiceCheckStatus.GEO_BLOCKED ||
+                                            item.status == ServiceCheckStatus.BLOCKED
+                                        ),
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onCheckSingle(item.target.id)
+                                    },
+                                    onFindServer = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onFindBestServer(item.target.id, true)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -323,7 +335,35 @@ fun ServiceCheckCard(
                 }
             }
 
-            // Expand / collapse extra RF-blocked services
+            // Quick entry to per-service best server matcher + expand/collapse extra services
+            OutlinedButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onFindBestServer(null, false)
+                },
+                enabled = hasServers,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("service_check_find_server_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.TravelExplore,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = strings.servicePickerAction,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             if (extraItems.isNotEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -404,7 +444,9 @@ private fun SummaryStatPill(
 @Composable
 private fun ServiceStatusTile(
     result: ServiceCheckResult,
+    showFindButton: Boolean,
     onClick: () -> Unit,
+    onFindServer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
@@ -548,11 +590,31 @@ private fun ServiceStatusTile(
                     )
                 }
             }
+
+            if (showFindButton) {
+                Surface(
+                    onClick = onFindServer,
+                    shape = RoundedCornerShape(8.dp),
+                    color = statusColor.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag("service_tile_find_${result.target.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.TravelExplore,
+                            contentDescription = String.format(strings.servicePickerFindFor, result.target.name),
+                            tint = statusColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-private fun iconForService(serviceId: String): ImageVector = when (serviceId) {
+internal fun iconForService(serviceId: String): ImageVector = when (serviceId) {
     "youtube" -> Icons.Rounded.PlayCircle
     "telegram" -> Icons.AutoMirrored.Rounded.Send
     "discord" -> Icons.Rounded.HeadsetMic

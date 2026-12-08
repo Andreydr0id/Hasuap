@@ -27,6 +27,13 @@ data class CompiledSingBoxResult(
     val warnings: List<String>
 )
 
+data class CompiledSingBoxProbeBatch(
+    val json: String,
+    val portByProfileId: Map<String, Int>,
+    val ports: List<Int>,
+    val skippedIds: List<String>
+)
+
 /**
  * Compiles Hasuap models into a strict sing-box 1.12 / 1.13+ configuration JSON compatible with
  * the bundled native `libbox` engine:
@@ -40,6 +47,7 @@ data class CompiledSingBoxResult(
  */
 object SingBoxConfigCompiler {
 
+    const val FALLBACK_TOLERANCE_MS = 300
     private val IPV4_REGEX = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
 
     fun compile(
@@ -237,7 +245,7 @@ object SingBoxConfigCompiler {
                     put("outbounds", JSONArray(orderedTags))
                     put("url", settings.urlTestEndpoint.ifBlank { "https://www.gstatic.com/generate_204" })
                     put("interval", "${settings.urlTestIntervalSec.coerceAtLeast(30)}s")
-                    put("tolerance", 1500)
+                    put("tolerance", FALLBACK_TOLERANCE_MS)
                 })
             }
         }
@@ -305,6 +313,117 @@ object SingBoxConfigCompiler {
             buildNodeOutbound(profile, tag, tlsTricks, null)
         }
         return obj.toString(2)
+    }
+
+    /**
+     * Compiles a minimal headless sing-box 1.12/1.13+ configuration with one loopback `mixed`
+     * inbound per valid [VpnProfile], routed 1-to-1 to its outbound or WireGuard endpoint.
+     * `cache_file` is disabled so it never contends with the active VPN tunnel's BoltDB cache.
+     */
+    fun compileProbeBatch(
+        profiles: List<VpnProfile>,
+        tlsConfig: TlsTricksConfig,
+        dnsRemote: String = "https://1.1.1.1/dns-query"
+    ): CompiledSingBoxProbeBatch? {
+        val validProfiles = mutableListOf<VpnProfile>()
+        val skippedIds = mutableListOf<String>()
+        profiles.forEach { p ->
+            val isWg = p.protocolEnum == ProtocolType.WIREGUARD || p.protocolEnum == ProtocolType.WARP
+            val ok = p.id.isNotBlank() &&
+                p.address.isNotBlank() &&
+                p.port in 1..65535 &&
+                (!isWg || (p.uuid.isNotBlank() && p.publicKey.isNotBlank()))
+            if (ok) validProfiles.add(p) else if (p.id.isNotBlank()) skippedIds.add(p.id)
+        }
+        if (validProfiles.isEmpty()) return null
+
+        val ports = XrayConfigCompiler.allocateLoopbackPorts(validProfiles.size)
+        if (ports.size != validProfiles.size) return null
+
+        val inbounds = JSONArray()
+        val outbounds = JSONArray()
+        val endpoints = JSONArray()
+        val routeRules = JSONArray()
+        val dnsServers = JSONArray().apply {
+            put(JSONObject().apply {
+                put("type", "local")
+                put("tag", "dns-local")
+            })
+        }
+        val dnsRules = JSONArray()
+        val portById = linkedMapOf<String, Int>()
+        val remoteDnsAddr = dnsRemote.ifBlank { "https://1.1.1.1/dns-query" }
+
+        validProfiles.forEachIndexed { idx, profile ->
+            val port = ports[idx]
+            val inTag = "probe-in-$idx"
+            val nodeTag = "probe-node-$idx"
+            portById[profile.id] = port
+
+            inbounds.put(JSONObject().apply {
+                put("type", "mixed")
+                put("tag", inTag)
+                put("listen", "127.0.0.1")
+                put("listen_port", port)
+            })
+
+            val isWg = profile.protocolEnum == ProtocolType.WIREGUARD || profile.protocolEnum == ProtocolType.WARP
+            if (isWg) {
+                endpoints.put(buildWireGuardNodeEndpoint(profile, nodeTag, null))
+                val dnsTag = "dns-wg-$idx"
+                dnsServers.put(buildTypedDnsServer(dnsTag, remoteDnsAddr, nodeTag))
+                dnsRules.put(JSONObject().apply {
+                    put("inbound", JSONArray().put(inTag))
+                    put("server", dnsTag)
+                })
+            } else {
+                outbounds.put(buildNodeOutbound(profile, nodeTag, tlsConfig, null))
+            }
+
+            routeRules.put(JSONObject().apply {
+                put("inbound", JSONArray().put(inTag))
+                put("outbound", nodeTag)
+            })
+        }
+
+        outbounds.put(JSONObject().apply {
+            put("type", "direct")
+            put("tag", "direct")
+        })
+
+        val root = JSONObject().apply {
+            put("log", JSONObject().apply {
+                put("level", "error")
+            })
+            put("dns", JSONObject().apply {
+                put("servers", dnsServers)
+                if (dnsRules.length() > 0) put("rules", dnsRules)
+                put("final", "dns-local")
+                put("strategy", "prefer_ipv4")
+                put("independent_cache", true)
+            })
+            put("inbounds", inbounds)
+            if (endpoints.length() > 0) put("endpoints", endpoints)
+            put("outbounds", outbounds)
+            put("route", JSONObject().apply {
+                put("auto_detect_interface", true)
+                put("default_domain_resolver", "dns-local")
+                put("rules", routeRules)
+                put("final", "direct")
+            })
+            put("experimental", JSONObject().apply {
+                put("cache_file", JSONObject().apply {
+                    put("enabled", false)
+                })
+            })
+        }
+
+        return CompiledSingBoxProbeBatch(
+            json = root.toString(2),
+            portByProfileId = portById,
+            ports = ports,
+            skippedIds = skippedIds
+        )
     }
 
     private fun buildDns(

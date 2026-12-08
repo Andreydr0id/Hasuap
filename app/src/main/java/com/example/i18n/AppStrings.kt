@@ -74,6 +74,30 @@ interface AppStrings {
     val serviceCheckShowLess: String
     val serviceCheckHint: String
     val serviceCheckDone: String
+    // Best server picker per service
+    val servicePickerTitle: String
+    val servicePickerSubtitle: String
+    val servicePickerAction: String
+    val servicePickerStart: String
+    val servicePickerRescan: String
+    val servicePickerCustomChip: String
+    val servicePickerCustomLabel: String
+    val servicePickerCustomHint: String
+    val servicePickerCustomInvalid: String
+    val servicePickerScopeAll: String
+    val servicePickerScopeFav: String
+    val servicePickerBestFor: String
+    val servicePickerConnect: String
+    val servicePickerSwitch: String
+    val servicePickerActive: String
+    val servicePickerNoServers: String
+    val servicePickerNoAvailable: String
+    val servicePickerIdleHint: String
+    val servicePickerDone: String
+    val servicePickerDoneNone: String
+    val servicePickerSelectedMsg: String
+    val servicePickerFindFor: String
+    val servicePickerPending: String
     val quickTogglesTitle: String
     val toggleTlsFrag: String
     val toggleWarp: String
@@ -547,6 +571,29 @@ object RussianStrings : AppStrings {
     override val serviceCheckShowLess = "Свернуть"
     override val serviceCheckHint = "Проверка YouTube, Telegram, Discord, X, Instagram, WhatsApp, ИИ и др."
     override val serviceCheckDone = "Сервисы проверены: %d из %d доступны"
+    override val servicePickerTitle = "Подбор под сервис"
+    override val servicePickerSubtitle = "Реальный HTTPS-тест и проверка геоблокировок через каждый сервер без разрыва VPN"
+    override val servicePickerAction = "Подобрать сервер"
+    override val servicePickerStart = "Подобрать"
+    override val servicePickerRescan = "Повторить"
+    override val servicePickerCustomChip = "Свой сайт"
+    override val servicePickerCustomLabel = "Домен или URL"
+    override val servicePickerCustomHint = "например, reddit.com или https://example.org"
+    override val servicePickerCustomInvalid = "Введите корректный публичный домен или HTTP(S) URL"
+    override val servicePickerScopeAll = "Все"
+    override val servicePickerScopeFav = "Избранные"
+    override val servicePickerBestFor = "Лучший для %s"
+    override val servicePickerConnect = "Подключить"
+    override val servicePickerSwitch = "Переключить"
+    override val servicePickerActive = "Активный"
+    override val servicePickerNoServers = "Добавьте серверы или подписку, чтобы подобрать узел под сервис"
+    override val servicePickerNoAvailable = "Ни один проверенный сервер не открыл %s. Попробуйте обновить подписку или включить TLS Fragment."
+    override val servicePickerIdleHint = "Выберите сервис и нажмите «Подобрать» — Hasuap проверит каждый сервер отдельно и покажет самый быстрый рабочий вариант."
+    override val servicePickerDone = "Для %s найдено серверов: %d из %d"
+    override val servicePickerDoneNone = "Для %s рабочих серверов не найдено"
+    override val servicePickerSelectedMsg = "Выбран %s для %s"
+    override val servicePickerFindFor = "Подобрать сервер для %s"
+    override val servicePickerPending = "В очереди"
     override val quickTogglesTitle = "Быстрая настройка"
     override val toggleTlsFrag = "TLS Fragment"
     override val toggleWarp = "WARP Detour"
@@ -1006,6 +1053,29 @@ object EnglishStrings : AppStrings {
     override val serviceCheckShowLess = "Show less"
     override val serviceCheckHint = "Tests YouTube, Telegram, Discord, X, Instagram, WhatsApp, AI & more"
     override val serviceCheckDone = "Services checked: %d of %d available"
+    override val servicePickerTitle = "Best Server for Service"
+    override val servicePickerSubtitle = "Real HTTPS & geo-block probe through each server without dropping your VPN"
+    override val servicePickerAction = "Find server"
+    override val servicePickerStart = "Find best"
+    override val servicePickerRescan = "Re-scan"
+    override val servicePickerCustomChip = "Custom site"
+    override val servicePickerCustomLabel = "Domain or URL"
+    override val servicePickerCustomHint = "e.g. reddit.com or https://example.org"
+    override val servicePickerCustomInvalid = "Enter a valid public domain or HTTP(S) URL"
+    override val servicePickerScopeAll = "All"
+    override val servicePickerScopeFav = "Favorites"
+    override val servicePickerBestFor = "Best for %s"
+    override val servicePickerConnect = "Connect"
+    override val servicePickerSwitch = "Switch"
+    override val servicePickerActive = "Active"
+    override val servicePickerNoServers = "Add servers or a subscription first to match a node for a service"
+    override val servicePickerNoAvailable = "No tested server unlocked %s. Try refreshing your subscription or enabling TLS Fragment."
+    override val servicePickerIdleHint = "Pick a service and tap \"Find best\" — Hasuap tests each server individually and ranks the fastest working node."
+    override val servicePickerDone = "Found %2\$d of %3\$d working servers for %1\$s"
+    override val servicePickerDoneNone = "No working servers found for %s"
+    override val servicePickerSelectedMsg = "Selected %s for %s"
+    override val servicePickerFindFor = "Find server for %s"
+    override val servicePickerPending = "Queued"
     override val quickTogglesTitle = "Quick Setup"
     override val toggleTlsFrag = "TLS Fragment"
     override val toggleWarp = "WARP Detour"

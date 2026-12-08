@@ -146,6 +146,7 @@ fun DashboardScreen(
     onStopServiceCheck: () -> Unit,
     onCheckSingleService: (String) -> Unit,
     onServiceCheckPreferTunnelChange: (Boolean) -> Unit,
+    onOpenServicePicker: (serviceId: String?, autoStart: Boolean) -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenProxies: () -> Unit,
     onOpenTuning: () -> Unit,
@@ -825,10 +826,12 @@ fun DashboardScreen(
                 ServiceCheckCard(
                     state = serviceCheckState,
                     canUseTunnelProxy = connectionState == ConnectionState.CONNECTED && mixedProxyActive,
+                    hasServers = profiles.isNotEmpty(),
                     onCheckAll = onCheckAllServices,
                     onStopCheck = onStopServiceCheck,
                     onCheckSingle = onCheckSingleService,
-                    onPreferTunnelChange = onServiceCheckPreferTunnelChange
+                    onPreferTunnelChange = onServiceCheckPreferTunnelChange,
+                    onFindBestServer = onOpenServicePicker
                 )
             }
 

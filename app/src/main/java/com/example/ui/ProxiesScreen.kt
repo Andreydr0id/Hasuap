@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -126,6 +127,7 @@ fun ProxiesScreen(
     onOpenWarpSettings: () -> Unit,
     onPingAll: () -> Unit,
     onPingSingle: (VpnProfile) -> Unit,
+    onOpenServicePicker: () -> Unit,
     onToggleFavorite: (VpnProfile) -> Unit,
     onSaveProfile: (VpnProfile) -> Unit,
     onDeleteProfile: (VpnProfile) -> Unit,
@@ -270,6 +272,16 @@ fun ProxiesScreen(
                                     onClick = { sortBy = NodeSort.RECENT; showSortMenu = false }
                                 )
                             }
+                        }
+                        FilledTonalIconButton(
+                            onClick = onOpenServicePicker,
+                            enabled = profiles.isNotEmpty(),
+                            modifier = Modifier.testTag("proxies_find_for_service")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.TravelExplore,
+                                contentDescription = strings.servicePickerTitle
+                            )
                         }
                         FilledTonalIconButton(
                             onClick = onPingAll,

@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -18,6 +20,7 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 
 enum class ServiceCategory {
@@ -25,7 +28,8 @@ enum class ServiceCategory {
     MESSENGER,
     SOCIAL,
     AI,
-    GAMING
+    GAMING,
+    CUSTOM
 }
 
 enum class ServiceCheckStatus {
@@ -62,7 +66,8 @@ data class ServiceTarget(
     val url: String,
     val category: ServiceCategory,
     val isPrimary: Boolean,
-    val rule: ProbeRule = ProbeRule.STANDARD
+    val rule: ProbeRule = ProbeRule.STANDARD,
+    val fallbackUrls: List<String> = emptyList()
 )
 
 data class ServiceCheckResult(
@@ -121,9 +126,10 @@ object ServiceReachabilityChecker {
             id = "telegram",
             name = "Telegram",
             host = "telegram.org",
-            url = "https://telegram.org/robots.txt",
+            url = "https://api.telegram.org/",
             category = ServiceCategory.MESSENGER,
-            isPrimary = true
+            isPrimary = true,
+            fallbackUrls = listOf("https://telegram.org/", "https://web.telegram.org/")
         ),
         ServiceTarget(
             id = "discord",
@@ -146,17 +152,19 @@ object ServiceReachabilityChecker {
             id = "instagram",
             name = "Instagram",
             host = "www.instagram.com",
-            url = "https://www.instagram.com/favicon.ico",
+            url = "https://www.instagram.com/robots.txt",
             category = ServiceCategory.SOCIAL,
-            isPrimary = true
+            isPrimary = true,
+            fallbackUrls = listOf("https://www.instagram.com/")
         ),
         ServiceTarget(
             id = "whatsapp",
             name = "WhatsApp",
             host = "www.whatsapp.com",
-            url = "https://www.whatsapp.com/favicon.ico",
+            url = "https://www.whatsapp.com/robots.txt",
             category = ServiceCategory.MESSENGER,
-            isPrimary = true
+            isPrimary = true,
+            fallbackUrls = listOf("https://web.whatsapp.com/", "https://www.whatsapp.com/")
         ),
         ServiceTarget(
             id = "gemini",
@@ -207,9 +215,10 @@ object ServiceReachabilityChecker {
             id = "facebook",
             name = "Facebook",
             host = "www.facebook.com",
-            url = "https://www.facebook.com/favicon.ico",
+            url = "https://www.facebook.com/robots.txt",
             category = ServiceCategory.SOCIAL,
-            isPrimary = false
+            isPrimary = false,
+            fallbackUrls = listOf("https://www.facebook.com/")
         ),
         ServiceTarget(
             id = "tiktok",
@@ -248,9 +257,13 @@ object ServiceReachabilityChecker {
             id = "signal",
             name = "Signal",
             host = "signal.org",
-            url = "https://signal.org/robots.txt",
+            url = "https://signal.org/",
             category = ServiceCategory.MESSENGER,
-            isPrimary = false
+            isPrimary = false,
+            fallbackUrls = listOf(
+                "https://updates.signal.org/android/latest.json",
+                "https://support.signal.org/"
+            )
         ),
         ServiceTarget(
             id = "linkedin",
@@ -263,26 +276,143 @@ object ServiceReachabilityChecker {
         )
     )
 
+    const val CUSTOM_TARGET_ID = "custom"
+    private val IPV4_LITERAL = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+    private val SAFE_HOST_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
     fun initialResults(): List<ServiceCheckResult> =
         targets.map { ServiceCheckResult(target = it) }
+
+    /**
+     * Parses and validates a user-provided domain or HTTP(S) URL for per-server matching.
+     * Rejects non-HTTP(S) schemes, malformed hosts, loopback, link-local, and private LAN targets.
+     */
+    fun buildCustomTarget(rawInput: String): ServiceTarget? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty() || trimmed.length > 256) return null
+        if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return null
+
+        val withScheme = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+        val parsed = runCatching { URL(withScheme) }.getOrNull() ?: return null
+        val scheme = parsed.protocol.lowercase()
+        if (scheme != "https" && scheme != "http") return null
+
+        val host = parsed.host.trim('[', ']').lowercase()
+        if (host.isEmpty() || host.length > 253) return null
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return null
+        if (isPrivateOrLoopbackHost(host)) return null
+        if (!IPV4_LITERAL.matches(host) && !SAFE_HOST_REGEX.matches(host)) return null
+
+        val portPart = if (parsed.port in 1..65535) ":${parsed.port}" else ""
+        val pathPart = parsed.path.takeIf { it.isNotBlank() } ?: "/"
+        val queryPart = parsed.query?.takeIf { it.isNotBlank() }?.let { "?$it" }.orEmpty()
+        val normalizedUrl = "$scheme://$host$portPart$pathPart$queryPart"
+
+        val inferredRule = when {
+            host == "chatgpt.com" || host.endsWith(".chatgpt.com") ||
+                host == "openai.com" || host.endsWith(".openai.com") -> ProbeRule.OPENAI_API
+            host == "gemini.google.com" -> ProbeRule.GEMINI
+            host == "claude.ai" || host.endsWith(".claude.ai") -> ProbeRule.CLAUDE
+            host == "netflix.com" || host.endsWith(".netflix.com") -> ProbeRule.NETFLIX
+            host == "linkedin.com" || host.endsWith(".linkedin.com") -> ProbeRule.LINKEDIN
+            host == "spotify.com" || host.endsWith(".spotify.com") ||
+                host == "discord.com" || host.endsWith(".discord.com") -> ProbeRule.STRICT_GEO
+            else -> ProbeRule.STANDARD
+        }
+
+        val displayName = host.removePrefix("www.")
+        return ServiceTarget(
+            id = CUSTOM_TARGET_ID,
+            name = displayName,
+            host = host,
+            url = normalizedUrl,
+            category = ServiceCategory.CUSTOM,
+            isPrimary = false,
+            rule = inferredRule
+        )
+    }
+
+    private fun isPrivateOrLoopbackHost(host: String): Boolean {
+        if (host.contains(':')) {
+            val h = host.lowercase()
+            return h == "::1" || h == "::" || h.startsWith("fe80:") ||
+                h.startsWith("fc") || h.startsWith("fd")
+        }
+        val m = IPV4_LITERAL.matchEntire(host) ?: return false
+        val a = m.groupValues[1].toIntOrNull() ?: return true
+        val b = m.groupValues[2].toIntOrNull() ?: return true
+        val c = m.groupValues[3].toIntOrNull() ?: return true
+        val d = m.groupValues[4].toIntOrNull() ?: return true
+        if (a > 255 || b > 255 || c > 255 || d > 255) return true
+        return a == 0 ||
+            a == 10 ||
+            a == 127 ||
+            (a == 100 && b in 64..127) ||
+            (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            a >= 224
+    }
+
+    private val VERIFIED_TLS_REACHABLE_4XX = setOf(400, 401, 403, 404, 405, 429)
 
     suspend fun checkSingle(
         target: ServiceTarget,
         useTunnelProxy: Boolean,
-        proxyPort: Int = SingBoxConfigCompiler.LOCAL_MIXED_PORT
+        proxyPort: Int = SingBoxConfigCompiler.LOCAL_MIXED_PORT,
+        timeoutMs: Int = TIMEOUT_MS
     ): ServiceCheckResult = withContext(Dispatchers.IO) {
         val proxy = if (useTunnelProxy) {
             Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
         } else {
             Proxy.NO_PROXY
         }
+        val primary = probeUrl(target, target.url, proxy, useTunnelProxy, timeoutMs)
+        if (primary.status == ServiceCheckStatus.AVAILABLE ||
+            primary.status == ServiceCheckStatus.GEO_BLOCKED ||
+            target.fallbackUrls.isEmpty()
+        ) {
+            return@withContext primary
+        }
+
+        // On primary timeout, cap retries to a single fast alternate host so blocked targets stay responsive.
+        val fallbacksToTry = if (primary.failReason == ServiceFailReason.TIMEOUT) {
+            target.fallbackUrls.take(1)
+        } else {
+            target.fallbackUrls
+        }
+        val fallbackTimeoutMs = if (primary.failReason == ServiceFailReason.TIMEOUT) {
+            minOf(timeoutMs, 3000)
+        } else {
+            minOf(timeoutMs, 3500)
+        }
+
+        for (fallbackUrl in fallbacksToTry) {
+            currentCoroutineContext().ensureActive()
+            val res = probeUrl(target, fallbackUrl, proxy, useTunnelProxy, fallbackTimeoutMs)
+            if (res.status == ServiceCheckStatus.AVAILABLE ||
+                res.status == ServiceCheckStatus.GEO_BLOCKED
+            ) {
+                return@withContext res
+            }
+        }
+        primary
+    }
+
+    private fun probeUrl(
+        target: ServiceTarget,
+        url: String,
+        proxy: Proxy,
+        useTunnelProxy: Boolean,
+        timeoutMs: Int
+    ): ServiceCheckResult {
         var conn: HttpURLConnection? = null
         val startNs = System.nanoTime()
-        try {
-            conn = (URL(target.url).openConnection(proxy) as HttpURLConnection).apply {
+        return try {
+            conn = (URL(url).openConnection(proxy) as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 instanceFollowRedirects = false
                 useCaches = false
                 setRequestProperty("User-Agent", BROWSER_UA)
@@ -293,6 +423,8 @@ object ServiceReachabilityChecker {
 
             val code = conn.responseCode
             val location = conn.getHeaderField("Location").orEmpty()
+            val verifiedTls = conn is HttpsURLConnection &&
+                runCatching { !conn.cipherSuite.isNullOrBlank() }.getOrDefault(false)
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
                 .toInt().coerceIn(1, 60000)
 
@@ -303,7 +435,7 @@ object ServiceReachabilityChecker {
                 ""
             }
 
-            val (status, reason) = classifyResponse(target.rule, code, location, snippet)
+            val (status, reason) = classifyResponse(target.rule, code, location, snippet, verifiedTls)
             ServiceCheckResult(
                 target = target,
                 status = status,
@@ -371,11 +503,12 @@ object ServiceReachabilityChecker {
         results
     }
 
-    private fun classifyResponse(
+    internal fun classifyResponse(
         rule: ProbeRule,
         code: Int,
         location: String,
-        bodyLower: String
+        bodyLower: String,
+        verifiedTls: Boolean = true
     ): Pair<ServiceCheckStatus, ServiceFailReason> {
         if (code == 451) return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
         val hasGeoMarker = bodyLower.isNotEmpty() && GEO_BLOCK_MARKERS.any { it in bodyLower }
@@ -434,7 +567,11 @@ object ServiceReachabilityChecker {
             ProbeRule.STANDARD -> when {
                 hasGeoMarker -> ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
                 code in 200..399 -> ServiceCheckStatus.AVAILABLE to ServiceFailReason.NONE
-                // Many platforms return 403 to headless/non-cookie GET on robots.txt once TLS succeeded
+                // Over a verified TLS handshake (real origin cert matched, no geo-block marker),
+                // client-side 4xx codes (e.g. missing robots.txt/favicon or anti-bot 400/403/429)
+                // confirm the service itself answered rather than an ISP/DPI block.
+                verifiedTls && code in VERIFIED_TLS_REACHABLE_4XX ->
+                    ServiceCheckStatus.AVAILABLE to ServiceFailReason.NONE
                 code == 403 -> ServiceCheckStatus.AVAILABLE to ServiceFailReason.NONE
                 code >= 500 -> ServiceCheckStatus.BLOCKED to ServiceFailReason.HTTP_ERROR
                 else -> ServiceCheckStatus.BLOCKED to ServiceFailReason.HTTP_ERROR

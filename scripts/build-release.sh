@@ -101,6 +101,7 @@ echo "==> Targets: arm64-v8a, armeabi-v7a, x86, x86_64, universal"
   -PsplitApks=true \
   -PreleaseVersionName="$VERSION_NAME" \
   -PreleaseVersionCode="$VERSION_CODE" \
+  --no-configuration-cache \
   --no-daemon
 
 OUT_DIR="$REPO_ROOT/dist/$TAG"
@@ -118,6 +119,7 @@ if [ "$BUILD_AAB" = "true" ] && [ "$VARIANT" = "release" ]; then
     -PsplitApks=false \
     -PreleaseVersionName="$VERSION_NAME" \
     -PreleaseVersionCode="$VERSION_CODE" \
+    --no-configuration-cache \
     --no-daemon
   cp "$REPO_ROOT/app/build/outputs/bundle/release/app-release.aab" "$OUT_DIR/Hasuap-${TAG}-universal.aab"
   (cd "$OUT_DIR" && sha256sum *.apk *.aab > SHA256SUMS.txt 2>/dev/null || shasum -a 256 *.apk *.aab > SHA256SUMS.txt)

@@ -130,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 --decode > app/google-services.json
             echo "Decoded app/google-services.json from secret."
           elif [ ! -f app/google-services.json ]; then
             echo "::notice::app/google-services.json not found — building in local-only mode without Firebase cloud sync."
@@ -148,32 +148,90 @@ jobs:
           KS_FILE="$RUNNER_TEMP/hasuap-release.jks"
           rm -f "$KS_FILE"
 
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KS_FILE"
+          CLEAN_B64="$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')"
+          CLEAN_STORE_PASS="$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')"
+          CLEAN_KEY_PASS="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
+          CLEAN_ALIAS="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
+          if [ -n "$CLEAN_STORE_PASS" ]; then echo "::add-mask::$CLEAN_STORE_PASS"; fi
+          if [ -n "$CLEAN_KEY_PASS" ]; then echo "::add-mask::$CLEAN_KEY_PASS"; fi
+
+          if [ -n "$CLEAN_B64" ] && [ -z "$CLEAN_STORE_PASS" ]; then
+            echo "::error::KEYSTORE_BASE64 is set, but STORE_PASSWORD secret is missing or empty. Check secret names in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -z "$CLEAN_B64" ] && [ -n "$CLEAN_STORE_PASS" ]; then
+            echo "::error::STORE_PASSWORD is set, but KEYSTORE_BASE64 secret is missing or empty. Check secret names in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_STORE_PASS" ]; then
+            if ! printf '%s' "$CLEAN_B64" | base64 --decode > "$KS_FILE"; then
+              echo "::error::Failed to decode KEYSTORE_BASE64. Re-encode your keystore with 'base64 -w 0 <file>' (or remove stray characters)."
+              exit 1
+            fi
             chmod 600 "$KS_FILE"
 
-            EFFECTIVE_KEY_PASS="${KEY_PASSWORD:-$STORE_PASSWORD}"
-            EFFECTIVE_ALIAS="${KEY_ALIAS:-upload}"
+            if [ ! -s "$KS_FILE" ]; then
+              echo "::error::Decoded keystore file is empty."
+              exit 1
+            fi
 
-            # app/build.gradle.kts uses keyAlias = "upload"; if secret uses another alias, rename on temp copy
-            if [ "$EFFECTIVE_ALIAS" != "upload" ]; then
-              keytool -changealias \
+            if ! KS_LIST="$(keytool -list -J-Duser.language=en -keystore "$KS_FILE" -storepass "$CLEAN_STORE_PASS" 2>&1)"; then
+              echo "::error::Cannot open keystore with STORE_PASSWORD (corrupted Base64 or wrong STORE_PASSWORD)."
+              echo "$KS_LIST"
+              exit 1
+            fi
+
+            EFFECTIVE_KEY_PASS="${CLEAN_KEY_PASS:-$CLEAN_STORE_PASS}"
+            echo "::add-mask::$EFFECTIVE_KEY_PASS"
+
+            mapfile -t PK_ALIASES < <(printf '%s\n' "$KS_LIST" | awk -F',' '/PrivateKeyEntry/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); if (length($1) > 0) print $1 }')
+            if [ "${#PK_ALIASES[@]}" -eq 0 ]; then
+              echo "::error::Keystore contains no PrivateKeyEntry."
+              exit 1
+            fi
+
+            if [ -n "$CLEAN_ALIAS" ]; then
+              EFFECTIVE_ALIAS="$CLEAN_ALIAS"
+            else
+              EFFECTIVE_ALIAS=""
+              for a in "${PK_ALIASES[@]}"; do
+                if [ "$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')" = "upload" ]; then
+                  EFFECTIVE_ALIAS="$a"
+                  break
+                fi
+              done
+              if [ -z "$EFFECTIVE_ALIAS" ]; then
+                if [ "${#PK_ALIASES[@]}" -eq 1 ]; then
+                  EFFECTIVE_ALIAS="${PK_ALIASES[0]}"
+                  echo "::notice::KEY_ALIAS secret not set; auto-detected PrivateKeyEntry alias '$EFFECTIVE_ALIAS'."
+                else
+                  echo "::error::Keystore has multiple PrivateKeyEntry aliases (${PK_ALIASES[*]}) and none is 'upload'. Set the KEY_ALIAS repository secret."
+                  exit 1
+                fi
+              fi
+            fi
+
+            # app/build.gradle.kts uses keyAlias = "upload"; if keystore uses another alias, rename on temp copy
+            if [ "$(printf '%s' "$EFFECTIVE_ALIAS" | tr '[:upper:]' '[:lower:]')" != "upload" ]; then
+              keytool -changealias -J-Duser.language=en \
                 -keystore "$KS_FILE" \
-                -storepass "$STORE_PASSWORD" \
+                -storepass "$CLEAN_STORE_PASS" \
                 -alias "$EFFECTIVE_ALIAS" \
                 -destalias "upload" \
                 -keypass "$EFFECTIVE_KEY_PASS"
             fi
 
-            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+            SIGN_STORE_PASS="$CLEAN_STORE_PASS"
+            SIGN_KEY_PASS="$EFFECTIVE_KEY_PASS"
             echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "Release keystore configured."
+            echo "Release keystore configured (original alias: '$EFFECTIVE_ALIAS')."
           else
             # Fallback ephemeral keystore so first tag push still yields installable APKs
-            EPHEMERAL_PASS="hasuap-ephemeral-$(date +%s)"
-            keytool -genkeypair -v \
+            EPHEMERAL_PASS="hasuap-ephemeral-$(openssl rand -hex 12)"
+            echo "::add-mask::$EPHEMERAL_PASS"
+            keytool -genkeypair -J-Duser.language=en \
               -keystore "$KS_FILE" \
               -storetype PKCS12 \
               -keyalg RSA \
@@ -184,12 +242,38 @@ jobs:
               -keypass "$EPHEMERAL_PASS" \
               -dname "CN=Hasuap CI Ad-Hoc, O=Hasuap Open Source, C=US" >/dev/null 2>&1
             chmod 600 "$KS_FILE"
-            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            SIGN_STORE_PASS="$EPHEMERAL_PASS"
+            SIGN_KEY_PASS="$EPHEMERAL_PASS"
             echo "mode=adhoc" >> "$GITHUB_OUTPUT"
             echo "::warning::KEYSTORE_BASE64 / STORE_PASSWORD secrets are not set. Signed with a temporary ad-hoc key."
           fi
+
+          CERT_INFO="$(keytool -list -v -J-Duser.language=en -keystore "$KS_FILE" -storepass "$SIGN_STORE_PASS" -alias upload)"
+          CERT_SHA1="$(printf '%s\n' "$CERT_INFO" | awk '/^[[:space:]]*SHA1:/ { print $2; exit }')"
+          CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | awk '/^[[:space:]]*SHA256:/ { print $2; exit }')"
+          VALID_LINE="$(printf '%s\n' "$CERT_INFO" | grep -m1 'Valid from:' || true)"
+          ALG_LINE="$(printf '%s\n' "$CERT_INFO" | grep -m1 'Signature algorithm name:' || true)"
+          PUB_LINE="$(printf '%s\n' "$CERT_INFO" | grep -m1 'Subject Public Key Algorithm:' || true)"
+          echo "Signing certificate metadata:"
+          echo "  $VALID_LINE"
+          echo "  $ALG_LINE"
+          echo "  $PUB_LINE"
+          echo "  SHA1:   $CERT_SHA1"
+          echo "  SHA256: $CERT_SHA256"
+
+          echo "cert_sha1=$CERT_SHA1" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+
+          DELIM="EOF_$(openssl rand -hex 12)"
+          {
+            echo "KEYSTORE_PATH=$KS_FILE"
+            echo "STORE_PASSWORD<<$DELIM"
+            printf '%s\n' "$SIGN_STORE_PASS"
+            echo "$DELIM"
+            echo "KEY_PASSWORD<<$DELIM"
+            printf '%s\n' "$SIGN_KEY_PASS"
+            echo "$DELIM"
+          } >> "$GITHUB_ENV"
 
       - name: Build split & universal Release APKs
         env:
@@ -202,8 +286,81 @@ jobs:
             -PsplitApks=true \
             -PreleaseVersionName="$VERSION_NAME" \
             -PreleaseVersionCode="$VERSION_CODE" \
+            --no-configuration-cache \
             --no-daemon \
             --stacktrace
+
+      - name: Align, Sign (v1+v2+v3) & Verify Release APKs
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$BUILD_TOOLS_DIR/apksigner" ] || [ ! -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            echo "::error::Android build-tools (apksigner/zipalign) not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+
+          APK_DIR="app/build/outputs/apk/release"
+          for ABI in arm64-v8a armeabi-v7a x86 x86_64 universal; do
+            SRC=""
+            if [ -f "$APK_DIR/app-${ABI}-release.apk" ]; then
+              SRC="$APK_DIR/app-${ABI}-release.apk"
+            elif [ -f "$APK_DIR/app-${ABI}-release-unsigned.apk" ]; then
+              SRC="$APK_DIR/app-${ABI}-release-unsigned.apk"
+            else
+              echo "::error::Expected release APK for ABI '$ABI' not found in $APK_DIR"
+              ls -la "$APK_DIR" || true
+              exit 1
+            fi
+
+            ALIGNED="$RUNNER_TEMP/aligned-${ABI}.apk"
+            SIGNED="$RUNNER_TEMP/signed-${ABI}.apk"
+            FINAL="$APK_DIR/app-${ABI}-release.apk"
+            rm -f "$ALIGNED" "$SIGNED" "${SIGNED}.idsig" "${FINAL}.idsig"
+
+            # Re-align cleanly on 4-byte boundary (and page boundary for any uncompressed .so) before signing
+            "$ZIPALIGN" -f -p 4 "$SRC" "$ALIGNED"
+
+            # Explicitly sign with APK Signature Schemes v1 + v2 + v3 for full Android 7–16 & OEM compatibility
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias upload \
+              --ks-pass env:STORE_PASSWORD \
+              --key-pass env:KEY_PASSWORD \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --min-sdk-version 24 \
+              --out "$SIGNED" \
+              "$ALIGNED"
+
+            rm -f "$ALIGNED" "${SIGNED}.idsig"
+            if [ "$SRC" != "$FINAL" ]; then
+              rm -f "$SRC"
+            fi
+            mv -f "$SIGNED" "$FINAL"
+
+            echo "=== Verifying app-${ABI}-release.apk ==="
+            "$ZIPALIGN" -c 4 "$FINAL"
+            "$APKSIGNER" verify --verbose --min-sdk-version 24 --print-certs "$FINAL"
+
+            if [ -x "$AAPT2" ]; then
+              BADGING="$("$AAPT2" dump badging "$FINAL")"
+              printf '%s\n' "$BADGING" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' || true
+              if printf '%s\n' "$BADGING" | grep -q '^application-debuggable'; then
+                echo "::error::Release APK app-${ABI}-release.apk has android:debuggable=true!"
+                exit 1
+              fi
+              if "$AAPT2" dump xmltree "$FINAL" --file AndroidManifest.xml | grep -q 'android:testOnly.*=true'; then
+                echo "::error::Release APK app-${ABI}-release.apk has android:testOnly=true!"
+                exit 1
+              fi
+            fi
+          done
 
       - name: Build optional Android App Bundle (.aab)
         if: ${{ inputs.build_aab == true }}
@@ -216,8 +373,10 @@ jobs:
             -PsplitApks=false \
             -PreleaseVersionName="$VERSION_NAME" \
             -PreleaseVersionCode="$VERSION_CODE" \
+            --no-configuration-cache \
             --no-daemon \
             --stacktrace
+          jarsigner -verify -strict app/build/outputs/bundle/release/app-release.aab >/dev/null
 
       - name: Package artifacts, checksums, and release notes
         env:
@@ -225,6 +384,8 @@ jobs:
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          CERT_SHA1: ${{ steps.signing.outputs.cert_sha1 }}
+          CERT_SHA256: ${{ steps.signing.outputs.cert_sha256 }}
           BUILD_AAB: ${{ inputs.build_aab }}
         run: |
           set -euo pipefail
@@ -237,7 +398,10 @@ jobs:
             --out "$OUT_DIR" \
             --notes "$NOTES_FILE" \
             --signing-mode "$SIGNING_MODE" \
-            --version-code "$VERSION_CODE"
+            --version-code "$VERSION_CODE" \
+            --cert-sha1 "$CERT_SHA1" \
+            --cert-sha256 "$CERT_SHA256" \
+            --require-verify
 
           if [ "$BUILD_AAB" = "true" ] && [ -f app/build/outputs/bundle/release/app-release.aab ]; then
             cp app/build/outputs/bundle/release/app-release.aab "$OUT_DIR/Hasuap-${TAG_NAME}-universal.aab"

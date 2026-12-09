@@ -739,7 +739,7 @@ private fun ServerMatchRow(
         ServerMatchStatus.PENDING -> strings.servicePickerPending
         ServerMatchStatus.CHECKING -> strings.testing
         ServerMatchStatus.AVAILABLE -> "${item.latencyMs} ms"
-        ServerMatchStatus.GEO_BLOCKED -> if (item.httpCode > 0) {
+        ServerMatchStatus.GEO_BLOCKED -> if (item.httpCode >= 400) {
             "${strings.serviceCheckGeo} · ${item.httpCode}"
         } else {
             strings.serviceCheckGeo

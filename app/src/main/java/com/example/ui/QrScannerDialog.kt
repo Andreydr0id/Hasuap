@@ -167,7 +167,7 @@ fun QrScannerDialog(
     LaunchedEffect(Unit) {
         if (!hasPermission && !permissionRequestedOnce) {
             permissionRequestedOnce = true
-            permLauncher.launch(Manifest.permission.CAMERA)
+            runCatching { permLauncher.launch(Manifest.permission.CAMERA) }
         }
     }
 
@@ -178,11 +178,13 @@ fun QrScannerDialog(
     var torchEnabled by remember { mutableStateOf(false) }
     var hasFlash by remember { mutableStateOf(false) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
+    var minZoomRatio by remember { mutableFloatStateOf(1f) }
     var maxZoomRatio by remember { mutableFloatStateOf(1f) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var detectedSuccess by remember { mutableStateOf(false) }
 
     val handled = remember { AtomicBoolean(false) }
+    val isDisposed = remember { AtomicBoolean(false) }
     val executor = remember { Executors.newSingleThreadExecutor() }
 
     LaunchedEffect(focusTapOffset) {
@@ -195,11 +197,12 @@ fun QrScannerDialog(
     // Explicitly unbind CameraX use cases and stop torch when closing the dialog
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed.set(true)
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
             runCatching { cameraProviderRef?.unbindAll() }
             boundCamera = null
             cameraProviderRef = null
-            executor.shutdown()
+            runCatching { executor.shutdownNow() }
         }
     }
 
@@ -229,8 +232,16 @@ fun QrScannerDialog(
 
                                 val providerFuture = ProcessCameraProvider.getInstance(ctx)
                                 providerFuture.addListener({
+                                    if (isDisposed.get()) {
+                                        runCatching { providerFuture.get().unbindAll() }
+                                        return@addListener
+                                    }
                                     runCatching {
                                         val provider = providerFuture.get()
+                                        if (isDisposed.get()) {
+                                            runCatching { provider.unbindAll() }
+                                            return@runCatching
+                                        }
                                         cameraProviderRef = provider
 
                                         val selector = when {
@@ -261,21 +272,24 @@ fun QrScannerDialog(
                                             .also { imageAnalysis ->
                                                 imageAnalysis.setAnalyzer(executor) { imageProxy ->
                                                     try {
-                                                        if (!handled.get()) {
+                                                        if (!isDisposed.get() && !handled.get()) {
                                                             val text = QrCodeUtils.decodeImageProxy(imageProxy)
                                                             if (!text.isNullOrBlank() && handled.compareAndSet(false, true)) {
                                                                 previewView.post {
-                                                                    detectedSuccess = true
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                    LiveLogBuffer.i("QR", "Decoded QR payload (${text.length} chars)")
-                                                                    runCatching { boundCamera?.cameraControl?.enableTorch(false) }
-                                                                    runCatching { provider.unbindAll() }
-                                                                    onScanned(text.trim())
+                                                                    if (isDisposed.get()) return@post
+                                                                    runCatching {
+                                                                        detectedSuccess = true
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                        LiveLogBuffer.i("QR", "Decoded QR payload (${text.length} chars)")
+                                                                        runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+                                                                        runCatching { provider.unbindAll() }
+                                                                        onScanned(text.trim())
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     } finally {
-                                                        imageProxy.close()
+                                                        runCatching { imageProxy.close() }
                                                     }
                                                 }
                                             }
@@ -290,11 +304,16 @@ fun QrScannerDialog(
                                         boundCamera = camera
                                         hasFlash = camera.cameraInfo.hasFlashUnit()
                                         val zState = camera.cameraInfo.zoomState.value
-                                        maxZoomRatio = (zState?.maxZoomRatio ?: 1f).coerceAtMost(6f)
-                                        zoomRatio = zState?.zoomRatio ?: 1f
+                                        val minZ = (zState?.minZoomRatio ?: 1f).coerceAtLeast(0.5f)
+                                        val maxZ = (zState?.maxZoomRatio ?: 1f).coerceIn(minZ, 6f)
+                                        minZoomRatio = minZ
+                                        maxZoomRatio = maxZ
+                                        zoomRatio = (zState?.zoomRatio ?: 1f).coerceIn(minZ, maxZ)
                                     }.onFailure { err ->
-                                        LiveLogBuffer.e("QR", "CameraX start failed: ${err.message}")
-                                        cameraError = err.localizedMessage ?: strings.qrCameraUnavailable
+                                        if (!isDisposed.get()) {
+                                            LiveLogBuffer.e("QR", "CameraX start failed: ${err.message}")
+                                            cameraError = err.localizedMessage ?: strings.qrCameraUnavailable
+                                        }
                                     }
                                 }, ContextCompat.getMainExecutor(ctx))
 
@@ -316,11 +335,12 @@ fun QrScannerDialog(
                                         }
                                     }
                                 }
-                                .pointerInput(maxZoomRatio) {
+                                .pointerInput(minZoomRatio, maxZoomRatio) {
                                     detectTransformGestures { _, _, zoomChange, _ ->
-                                        if (maxZoomRatio <= 1.05f || zoomChange == 1f) return@detectTransformGestures
+                                        val safeMax = maxZoomRatio.coerceAtLeast(minZoomRatio)
+                                        if (safeMax <= 1.05f || zoomChange == 1f) return@detectTransformGestures
                                         val cam = boundCamera ?: return@detectTransformGestures
-                                        val next = (zoomRatio * zoomChange).coerceIn(1f, maxZoomRatio)
+                                        val next = (zoomRatio * zoomChange).coerceIn(minZoomRatio, safeMax)
                                         zoomRatio = next
                                         runCatching { cam.cameraControl.setZoomRatio(next) }
                                     }
@@ -426,7 +446,9 @@ fun QrScannerDialog(
                                 if (maxZoomRatio >= 1.8f) {
                                     Surface(
                                         onClick = {
-                                            val target = if (zoomRatio < 1.7f) 2f.coerceAtMost(maxZoomRatio) else 1f
+                                            val safeMax = maxZoomRatio.coerceAtLeast(minZoomRatio)
+                                            val target = if (zoomRatio < 1.7f) 2f.coerceIn(minZoomRatio, safeMax)
+                                            else 1f.coerceIn(minZoomRatio, safeMax)
                                             zoomRatio = target
                                             runCatching { boundCamera?.cameraControl?.setZoomRatio(target) }
                                         },
@@ -601,7 +623,7 @@ fun QrScannerDialog(
                                     }
                                 } else {
                                     Button(
-                                        onClick = { permLauncher.launch(Manifest.permission.CAMERA) },
+                                        onClick = { runCatching { permLauncher.launch(Manifest.permission.CAMERA) } },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("qr_grant_permission_button")

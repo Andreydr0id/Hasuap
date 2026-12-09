@@ -243,13 +243,17 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
 
     private fun loadFromDisk(): LocalVaultSnapshot {
         if (!vaultFile.exists()) return LocalVaultSnapshot()
+        if (vaultFile.length() > MAX_VAULT_BYTES) {
+            Log.w("LocalVault", "Vault file exceeds size limit (${vaultFile.length()} bytes), using empty state")
+            return LocalVaultSnapshot()
+        }
         return runCatching {
             val root = JSONObject(vaultFile.readText(Charsets.UTF_8))
             val profiles = parseProfiles(root.optJSONArray("profiles"))
             val subs = parseSubscriptions(root.optJSONArray("subscriptions"))
             val rules = parseRules(root.optJSONArray("routingRules"))
             val settingsObj = root.optJSONObject("settings")
-            val settings = settingsObj?.let(::parseSettings) ?: TunnelSettings()
+            val settings = settingsObj?.let { runCatching { parseSettings(it) }.getOrNull() } ?: TunnelSettings()
             val hasCustom = root.optBoolean("hasCustomSettings", settingsObj != null)
             LocalVaultSnapshot(
                 profiles = profiles,
@@ -265,6 +269,7 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
     }
 
     private fun writeToDisk(snap: LocalVaultSnapshot) {
+        vaultFile.parentFile?.mkdirs()
         val root = JSONObject().apply {
             put("version", 1)
             put("hasCustomSettings", snap.hasCustomSettings)
@@ -273,11 +278,16 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
             put("routingRules", JSONArray().apply { snap.routingRules.forEach { put(serializeRule(it)) } })
             put("settings", serializeSettings(snap.settings))
         }
-        tmpFile.writeText(root.toString(), Charsets.UTF_8)
+        val payload = root.toString()
+        tmpFile.writeText(payload, Charsets.UTF_8)
         if (!tmpFile.renameTo(vaultFile)) {
-            vaultFile.writeText(root.toString(), Charsets.UTF_8)
+            vaultFile.writeText(payload, Charsets.UTF_8)
             tmpFile.delete()
         }
+    }
+
+    companion object {
+        private const val MAX_VAULT_BYTES = 16L * 1024L * 1024L
     }
 
     private fun serializeProfile(p: VpnProfile): JSONObject = JSONObject().apply {
@@ -310,45 +320,47 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
     private fun parseProfiles(arr: JSONArray?): List<VpnProfile> {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val addr = o.optString("address")
-            if (addr.isBlank()) return@mapNotNull null
-            val extraObj = o.optJSONObject("extraParams")
-            val extra = extraObj?.let { eo ->
-                buildMap<String, String> {
-                    val keys = eo.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        put(k, eo.optString(k))
-                    }
-                }.takeIf { it.isNotEmpty() }
-            }
-            VpnProfile(
-                id = o.optString("id").ifBlank { newId() },
-                name = o.optString("name"),
-                protocol = o.optString("protocol", "vless"),
-                address = addr,
-                port = o.optInt("port", 443).coerceIn(1, 65535),
-                uuid = o.optString("uuid"),
-                flow = o.optString("flow"),
-                security = o.optString("security", "none"),
-                sni = o.optString("sni"),
-                fingerprint = o.optString("fingerprint", "chrome"),
-                publicKey = o.optString("publicKey"),
-                shortId = o.optString("shortId"),
-                spiderX = o.optString("spiderX"),
-                transport = o.optString("transport", "tcp"),
-                transportPath = o.optString("transportPath"),
-                transportHost = o.optString("transportHost"),
-                serviceName = o.optString("serviceName"),
-                alpn = o.optString("alpn"),
-                allowInsecure = o.optBoolean("allowInsecure", false),
-                extraParams = extra,
-                subscriptionId = o.optString("subscriptionId").takeIf { it.isNotBlank() },
-                rawUri = o.optString("rawUri"),
-                favorite = o.optBoolean("favorite", false),
-                lastPingMs = o.optInt("lastPingMs", -1)
-            )
+            runCatching {
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val addr = o.optString("address")
+                if (addr.isBlank()) return@mapNotNull null
+                val extraObj = o.optJSONObject("extraParams")
+                val extra = extraObj?.let { eo ->
+                    buildMap<String, String> {
+                        val keys = eo.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            put(k, eo.optString(k))
+                        }
+                    }.takeIf { it.isNotEmpty() }
+                }
+                VpnProfile(
+                    id = o.optString("id").ifBlank { newId() },
+                    name = o.optString("name"),
+                    protocol = o.optString("protocol", "vless"),
+                    address = addr,
+                    port = o.optInt("port", 443).coerceIn(1, 65535),
+                    uuid = o.optString("uuid"),
+                    flow = o.optString("flow"),
+                    security = o.optString("security", "none"),
+                    sni = o.optString("sni"),
+                    fingerprint = o.optString("fingerprint", "chrome"),
+                    publicKey = o.optString("publicKey"),
+                    shortId = o.optString("shortId"),
+                    spiderX = o.optString("spiderX"),
+                    transport = o.optString("transport", "tcp"),
+                    transportPath = o.optString("transportPath"),
+                    transportHost = o.optString("transportHost"),
+                    serviceName = o.optString("serviceName"),
+                    alpn = o.optString("alpn"),
+                    allowInsecure = o.optBoolean("allowInsecure", false),
+                    extraParams = extra,
+                    subscriptionId = o.optString("subscriptionId").takeIf { it.isNotBlank() },
+                    rawUri = o.optString("rawUri"),
+                    favorite = o.optBoolean("favorite", false),
+                    lastPingMs = o.optInt("lastPingMs", -1)
+                )
+            }.getOrNull()
         }
     }
 
@@ -368,21 +380,23 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
     private fun parseSubscriptions(arr: JSONArray?): List<Subscription> {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val url = o.optString("url")
-            if (url.length < 8) return@mapNotNull null
-            Subscription(
-                id = o.optString("id").ifBlank { newId() },
-                name = o.optString("name").ifBlank { "Subscription" },
-                url = url,
-                autoUpdateHours = o.optInt("autoUpdateHours", 12),
-                uploadBytes = o.optLong("uploadBytes", 0L),
-                downloadBytes = o.optLong("downloadBytes", 0L),
-                totalBytes = o.optLong("totalBytes", 0L),
-                expireEpochSec = o.optLong("expireEpochSec", 0L),
-                nodeCount = o.optInt("nodeCount", 0),
-                lastUpdatedEpochSec = o.optLong("lastUpdatedEpochSec", 0L)
-            )
+            runCatching {
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val url = o.optString("url")
+                if (url.length < 8) return@mapNotNull null
+                Subscription(
+                    id = o.optString("id").ifBlank { newId() },
+                    name = o.optString("name").ifBlank { "Subscription" },
+                    url = url,
+                    autoUpdateHours = o.optInt("autoUpdateHours", 12),
+                    uploadBytes = o.optLong("uploadBytes", 0L),
+                    downloadBytes = o.optLong("downloadBytes", 0L),
+                    totalBytes = o.optLong("totalBytes", 0L),
+                    expireEpochSec = o.optLong("expireEpochSec", 0L),
+                    nodeCount = o.optInt("nodeCount", 0),
+                    lastUpdatedEpochSec = o.optLong("lastUpdatedEpochSec", 0L)
+                )
+            }.getOrNull()
         }
     }
 
@@ -399,18 +413,20 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
     private fun parseRules(arr: JSONArray?): List<RoutingRule> {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val pattern = o.optString("pattern")
-            if (pattern.isBlank()) return@mapNotNull null
-            RoutingRule(
-                id = o.optString("id").ifBlank { newId() },
-                label = o.optString("label").ifBlank { pattern },
-                matchType = o.optString("matchType", "domain_suffix"),
-                pattern = pattern,
-                action = o.optString("action", "direct"),
-                enabled = o.optBoolean("enabled", true),
-                priority = o.optInt("priority", 100)
-            )
+            runCatching {
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val pattern = o.optString("pattern")
+                if (pattern.isBlank()) return@mapNotNull null
+                RoutingRule(
+                    id = o.optString("id").ifBlank { newId() },
+                    label = o.optString("label").ifBlank { pattern },
+                    matchType = o.optString("matchType", "domain_suffix"),
+                    pattern = pattern,
+                    action = o.optString("action", "direct"),
+                    enabled = o.optBoolean("enabled", true),
+                    priority = o.optInt("priority", 100)
+                )
+            }.getOrNull()
         }
     }
 

@@ -92,10 +92,14 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
         emitAll(
             profilesCol(uid).snapshots()
                 .map { snap ->
-                    snap.toObjects(
-                        VpnProfile::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    snap.documents.mapNotNull { doc ->
+                        runCatching {
+                            doc.toObject(
+                                VpnProfile::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        }.getOrNull()
+                    }
                 }
                 .catch { error ->
                     logListenerErrorIfActive(error, uid, OperationType.LIST, path)
@@ -110,10 +114,14 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
         emitAll(
             subscriptionsCol(uid).snapshots()
                 .map { snap ->
-                    snap.toObjects(
-                        Subscription::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    snap.documents.mapNotNull { doc ->
+                        runCatching {
+                            doc.toObject(
+                                Subscription::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        }.getOrNull()
+                    }
                 }
                 .catch { error ->
                     logListenerErrorIfActive(error, uid, OperationType.LIST, path)
@@ -128,10 +136,14 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
         emitAll(
             rulesCol(uid).snapshots()
                 .map { snap ->
-                    snap.toObjects(
-                        RoutingRule::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.priority }
+                    snap.documents.mapNotNull { doc ->
+                        runCatching {
+                            doc.toObject(
+                                RoutingRule::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        }.getOrNull()
+                    }.sortedBy { it.priority }
                 }
                 .catch { error ->
                     logListenerErrorIfActive(error, uid, OperationType.LIST, path)
@@ -146,7 +158,9 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
         emitAll(
             settingsDoc(uid).snapshots()
                 .map { snap ->
-                    if (snap.exists()) TunnelSettings.fromSnapshot(snap) else TunnelSettings()
+                    if (snap.exists()) {
+                        runCatching { TunnelSettings.fromSnapshot(snap) }.getOrDefault(TunnelSettings())
+                    } else TunnelSettings()
                 }
                 .catch { error ->
                     logListenerErrorIfActive(error, uid, OperationType.GET, path)

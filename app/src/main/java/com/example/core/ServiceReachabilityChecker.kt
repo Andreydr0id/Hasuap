@@ -10,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -94,23 +95,81 @@ object ServiceReachabilityChecker {
 
     private const val TIMEOUT_MS = 5500
     private const val MAX_BODY_SNIPPET_BYTES = 12 * 1024
+    private const val GEMINI_MAX_BODY_BYTES = 1024 * 1024
+    private const val GEMINI_MAX_REDIRECTS = 5
+    private const val GOOGLE_CONSENT_COOKIE = "SOCS=CAI"
     private const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 15; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val GEO_BLOCK_MARKERS = listOf(
         "unsupported_country",
         "unsupported_country_region_territory",
+        "unsupported_region",
         "not available in your country",
         "not available in your region",
         "isn't currently supported",
         "is not supported in your country",
+        "user location is not supported",
         "unavailable in your location",
         "unavailable in your country",
         "service is not available in your area",
         "недоступен в вашей стране",
+        "недоступно в вашей стране",
+        "недоступен в вашем регионе",
+        "недоступно в вашем регионе",
         "не поддерживается в вашей стране",
+        "не поддерживается в вашем регионе",
         "access to this site is restricted"
     )
+
+    private val GEMINI_BLOCKED_URL_MARKERS = listOf(
+        "gemini.google.com/faq",
+        "gemini.google.com/unsupported",
+        "gemini.google.com/not-supported",
+        "gemini.google.com/unavailable",
+        "support.google.com/gemini/answer/13575153",
+        "p=unsupported",
+        "not-supported",
+        "unsupported",
+        "unavailable",
+        "region-blocked",
+        "google.com/sorry"
+    )
+
+    private val GEMINI_GEO_BLOCK_MARKERS = listOf(
+        "gemini isn't currently supported",
+        "gemini is not currently supported",
+        "gemini isn't available in your country",
+        "gemini is not available in your country",
+        "gemini isn't supported in your country",
+        "gemini isn't currently available",
+        "isn't currently supported in your country",
+        "not currently supported in your country",
+        "isn't currently available in your country",
+        "not currently available in your country",
+        "isn't available where you are",
+        "location is not supported",
+        "country is not supported",
+        "gemini пока не поддерживается",
+        "gemini сейчас недоступен",
+        "gemini не поддерживается",
+        "gemini недоступен в вашей стране",
+        "gemini недоступен в вашем регионе",
+        "сервис недоступен в вашей стране",
+        "gemini.google.com/faq#regions",
+        "answer/13575153",
+        "bard isn't currently supported"
+    )
+
+    // ISO 3166-1 alpha-3 codes where consumer Google Gemini web app is region-locked
+    private val GEMINI_BLOCKED_ISO3 = setOf(
+        "rus", "blr", "chn", "hkg", "mac", "irn", "prk", "syr", "cub"
+    )
+
+    private val GEMINI_REGION_REGEX = Regex(",2,1,200,\\\\?\"([a-z]{3})\\\\?\"")
+    private val GEMINI_WIZ_FLAG_REGEX = Regex("""456\d{5},null,(?:true|false)""")
+    private val GEMINI_FLAG_ENABLED_REGEX = Regex("""(?:45631641,null,true|"45631641"\s*:\s*true)""")
+    private val GEMINI_FLAG_DISABLED_REGEX = Regex("""(?:45631641,null,false|"45631641"\s*:\s*false)""")
 
     val targets: List<ServiceTarget> = listOf(
         // Primary 10 (9 explicitly requested + Claude for a balanced 5x2 grid)
@@ -170,7 +229,7 @@ object ServiceReachabilityChecker {
             id = "gemini",
             name = "Gemini",
             host = "gemini.google.com",
-            url = "https://gemini.google.com/app",
+            url = "https://gemini.google.com/app?hl=en",
             category = ServiceCategory.AI,
             isPrimary = true,
             rule = ProbeRule.GEMINI
@@ -406,44 +465,112 @@ object ServiceReachabilityChecker {
         useTunnelProxy: Boolean,
         timeoutMs: Int
     ): ServiceCheckResult {
-        var conn: HttpURLConnection? = null
+        val followRedirects = target.rule == ProbeRule.GEMINI
+        val maxRedirects = if (followRedirects) GEMINI_MAX_REDIRECTS else 0
+        val maxBodyBytes = if (target.rule == ProbeRule.GEMINI) GEMINI_MAX_BODY_BYTES else MAX_BODY_SNIPPET_BYTES
         val startNs = System.nanoTime()
-        return try {
-            conn = (URL(url).openConnection(proxy) as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
-                setRequestProperty("User-Agent", BROWSER_UA)
-                setRequestProperty("Accept", "text/html,application/json,text/plain,*/*")
-                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-                setRequestProperty("Connection", "close")
+        val deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(
+            if (followRedirects) maxOf(timeoutMs.toLong(), 7500L) else timeoutMs.toLong()
+        )
+        var currentUrl = url
+        var redirectsFollowed = 0
+        val seenUrls = mutableListOf(url)
+
+        try {
+            while (true) {
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                    .toInt().coerceAtLeast(1500)
+                val parsedUrl = URL(currentUrl)
+                val hostLower = parsedUrl.host.lowercase()
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (parsedUrl.openConnection(proxy) as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = minOf(timeoutMs, remainingMs)
+                        readTimeout = minOf(timeoutMs, remainingMs)
+                        instanceFollowRedirects = false
+                        useCaches = false
+                        setRequestProperty("User-Agent", BROWSER_UA)
+                        setRequestProperty("Accept", "text/html,application/json,text/plain,*/*")
+                        setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                        setRequestProperty("Connection", "close")
+                        // Bypass Google's EU cookie-consent interstitial so DE/NL/FI exits load the real Gemini page
+                        if (target.rule == ProbeRule.GEMINI &&
+                            (hostLower == "google.com" || hostLower.endsWith(".google.com"))
+                        ) {
+                            setRequestProperty("Cookie", GOOGLE_CONSENT_COOKIE)
+                        }
+                    }
+
+                    val code = conn.responseCode
+                    val location = conn.getHeaderField("Location").orEmpty()
+                    val verifiedTls = conn is HttpsURLConnection &&
+                        runCatching { !conn.cipherSuite.isNullOrBlank() }.getOrDefault(false)
+                    val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                        .toInt().coerceIn(1, 60000)
+
+                    if (followRedirects && code in setOf(301, 302, 303, 307, 308) && location.isNotBlank()) {
+                        val resolved = runCatching { URL(parsedUrl, location).toString() }.getOrDefault(location)
+                        seenUrls.add(resolved)
+                        if (isGeminiBlockedUrl(location) || isGeminiBlockedUrl(resolved)) {
+                            return ServiceCheckResult(
+                                target = target,
+                                status = ServiceCheckStatus.GEO_BLOCKED,
+                                latencyMs = elapsedMs,
+                                httpCode = code,
+                                failReason = ServiceFailReason.NONE,
+                                viaTunnel = useTunnelProxy
+                            )
+                        }
+                        val resolvedHost = runCatching { URL(resolved).host.trim('[', ']').lowercase() }.getOrDefault("")
+                        if (redirectsFollowed < maxRedirects &&
+                            resolved.startsWith("https://", ignoreCase = true) &&
+                            resolvedHost.isNotEmpty() &&
+                            resolvedHost != "localhost" &&
+                            !isPrivateOrLoopbackHost(resolvedHost)
+                        ) {
+                            redirectsFollowed++
+                            currentUrl = resolved
+                            continue
+                        }
+                    }
+
+                    val shouldInspectBody = target.rule != ProbeRule.STANDARD || code in 400..499
+                    val (snippet, truncated) = if (shouldInspectBody && code != 204) {
+                        if (target.rule == ProbeRule.GEMINI) {
+                            val bodyTimeoutMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                                .toInt().coerceIn(2500, 6000)
+                            runCatching { conn.readTimeout = bodyTimeoutMs }
+                        }
+                        readSnippet(if (code >= 400) conn.errorStream else conn.inputStream, maxBodyBytes)
+                    } else {
+                        "" to false
+                    }
+
+                    val allLocations = buildString {
+                        if (location.isNotBlank()) append(location).append('\n')
+                        seenUrls.forEach { append(it).append('\n') }
+                    }
+                    val (status, reason) = classifyResponse(
+                        rule = target.rule,
+                        code = code,
+                        location = allLocations,
+                        bodyLower = snippet,
+                        verifiedTls = verifiedTls,
+                        bodyTruncated = truncated
+                    )
+                    return ServiceCheckResult(
+                        target = target,
+                        status = status,
+                        latencyMs = elapsedMs,
+                        httpCode = code,
+                        failReason = reason,
+                        viaTunnel = useTunnelProxy
+                    )
+                } finally {
+                    runCatching { conn?.disconnect() }
+                }
             }
-
-            val code = conn.responseCode
-            val location = conn.getHeaderField("Location").orEmpty()
-            val verifiedTls = conn is HttpsURLConnection &&
-                runCatching { !conn.cipherSuite.isNullOrBlank() }.getOrDefault(false)
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-                .toInt().coerceIn(1, 60000)
-
-            val shouldInspectBody = target.rule != ProbeRule.STANDARD || code in 400..499
-            val snippet = if (shouldInspectBody && code != 204) {
-                readSnippet(if (code >= 400) conn.errorStream else conn.inputStream)
-            } else {
-                ""
-            }
-
-            val (status, reason) = classifyResponse(target.rule, code, location, snippet, verifiedTls)
-            ServiceCheckResult(
-                target = target,
-                status = status,
-                latencyMs = elapsedMs,
-                httpCode = code,
-                failReason = reason,
-                viaTunnel = useTunnelProxy
-            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -462,7 +589,7 @@ object ServiceReachabilityChecker {
                     }
                 }
             }
-            ServiceCheckResult(
+            return ServiceCheckResult(
                 target = target,
                 status = ServiceCheckStatus.BLOCKED,
                 latencyMs = -1,
@@ -470,9 +597,24 @@ object ServiceReachabilityChecker {
                 failReason = reason,
                 viaTunnel = useTunnelProxy
             )
-        } finally {
-            runCatching { conn?.disconnect() }
         }
+    }
+
+    private fun isGeminiBlockedUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        val lower = url.lowercase()
+        return GEMINI_BLOCKED_URL_MARKERS.any { it in lower }
+    }
+
+    private fun normalizeApostrophes(textLower: String): String {
+        if (textLower.isEmpty()) return textLower
+        if ('&' !in textLower && '\\' !in textLower && '\u2019' !in textLower) return textLower
+        return textLower
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("\\u0027", "'")
+            .replace("\\x27", "'")
+            .replace('\u2019', '\'')
     }
 
     suspend fun checkAll(
@@ -508,10 +650,12 @@ object ServiceReachabilityChecker {
         code: Int,
         location: String,
         bodyLower: String,
-        verifiedTls: Boolean = true
+        verifiedTls: Boolean = true,
+        bodyTruncated: Boolean = false
     ): Pair<ServiceCheckStatus, ServiceFailReason> {
         if (code == 451) return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
-        val hasGeoMarker = bodyLower.isNotEmpty() && GEO_BLOCK_MARKERS.any { it in bodyLower }
+        val normalizedBody = normalizeApostrophes(bodyLower)
+        val hasGeoMarker = normalizedBody.isNotEmpty() && GEO_BLOCK_MARKERS.any { it in normalizedBody }
         val locLower = location.lowercase()
 
         return when (rule) {
@@ -523,17 +667,7 @@ object ServiceReachabilityChecker {
                 else -> ServiceCheckStatus.BLOCKED to ServiceFailReason.HTTP_ERROR
             }
 
-            ProbeRule.GEMINI -> when {
-                hasGeoMarker -> ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
-                "gemini.google.com/faq" in locLower ||
-                    "not-supported" in locLower ||
-                    "unsupported" in locLower ||
-                    "google.com/sorry" in locLower ->
-                    ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
-                code in 200..399 -> ServiceCheckStatus.AVAILABLE to ServiceFailReason.NONE
-                code == 403 -> ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
-                else -> ServiceCheckStatus.BLOCKED to ServiceFailReason.HTTP_ERROR
-            }
+            ProbeRule.GEMINI -> classifyGemini(code, locLower, normalizedBody, hasGeoMarker, bodyTruncated)
 
             ProbeRule.CLAUDE -> when {
                 hasGeoMarker -> ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
@@ -579,19 +713,69 @@ object ServiceReachabilityChecker {
         }
     }
 
-    private fun readSnippet(stream: InputStream?): String {
-        if (stream == null) return ""
-        return runCatching {
-            stream.use { input ->
-                val buf = ByteArray(MAX_BODY_SNIPPET_BYTES)
-                var offset = 0
-                while (offset < buf.size) {
-                    val n = input.read(buf, offset, buf.size - offset)
-                    if (n <= 0) break
-                    offset += n
-                }
-                String(buf, 0, offset, Charsets.UTF_8).lowercase()
+    private fun classifyGemini(
+        code: Int,
+        locLower: String,
+        bodyLower: String,
+        hasGeoMarker: Boolean,
+        bodyTruncated: Boolean
+    ): Pair<ServiceCheckStatus, ServiceFailReason> {
+        if (code == 403) return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
+        if (hasGeoMarker || isGeminiBlockedUrl(locLower)) {
+            return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
+        }
+        if (code !in 200..399) {
+            return ServiceCheckStatus.BLOCKED to ServiceFailReason.HTTP_ERROR
+        }
+        if (bodyLower.isNotEmpty()) {
+            if (GEMINI_GEO_BLOCK_MARKERS.any { it in bodyLower }) {
+                return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
             }
-        }.getOrDefault("")
+            val detectedIso3 = GEMINI_REGION_REGEX.find(bodyLower)?.groupValues?.getOrNull(1)
+            if (detectedIso3 != null && detectedIso3 in GEMINI_BLOCKED_ISO3) {
+                return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
+            }
+            if (GEMINI_FLAG_DISABLED_REGEX.containsMatchIn(bodyLower)) {
+                return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
+            }
+            val hasEnabledFlag = GEMINI_FLAG_ENABLED_REGEX.containsMatchIn(bodyLower)
+            if (hasEnabledFlag) {
+                return ServiceCheckStatus.AVAILABLE to ServiceFailReason.NONE
+            }
+            // Gemini renders a 200 OK Wiz HTML shell even on region-locked IPs, omitting flag 45631641,null,true
+            val isGeminiWizPage = "boq_assistant-bard-web-server" in bodyLower ||
+                "wiz_global_data" in bodyLower
+            if (isGeminiWizPage && !bodyTruncated && GEMINI_WIZ_FLAG_REGEX.containsMatchIn(bodyLower)) {
+                return ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE
+            }
+        }
+        return ServiceCheckStatus.AVAILABLE to ServiceFailReason.NONE
+    }
+
+    private fun readSnippet(stream: InputStream?, maxBytes: Int): Pair<String, Boolean> {
+        if (stream == null) return "" to false
+        val out = ByteArrayOutputStream(minOf(maxBytes, 16 * 1024))
+        var truncated = false
+        try {
+            stream.use { input ->
+                val chunk = ByteArray(8 * 1024)
+                var total = 0
+                while (total < maxBytes) {
+                    val toRead = minOf(chunk.size, maxBytes - total)
+                    val n = input.read(chunk, 0, toRead)
+                    if (n <= 0) break
+                    out.write(chunk, 0, n)
+                    total += n
+                }
+                if (total >= maxBytes && input.read() != -1) {
+                    truncated = true
+                }
+            }
+        } catch (_: Exception) {
+            // Preserve already-received bytes so region-lock markers in partial reads are still detected
+            truncated = true
+        }
+        val text = if (out.size() > 0) String(out.toByteArray(), Charsets.UTF_8).lowercase() else ""
+        return text to truncated
     }
 }

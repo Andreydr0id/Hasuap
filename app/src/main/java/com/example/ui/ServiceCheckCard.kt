@@ -489,7 +489,7 @@ private fun ServiceStatusTile(
         ServiceCheckStatus.IDLE -> strings.pingUntested
         ServiceCheckStatus.CHECKING -> strings.testing
         ServiceCheckStatus.AVAILABLE -> "${result.latencyMs} ms"
-        ServiceCheckStatus.GEO_BLOCKED -> if (result.httpCode > 0) {
+        ServiceCheckStatus.GEO_BLOCKED -> if (result.httpCode >= 400) {
             "${strings.serviceCheckGeo} · ${result.httpCode}"
         } else {
             strings.serviceCheckGeo

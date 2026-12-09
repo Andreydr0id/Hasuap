@@ -2,7 +2,10 @@ package com.example.data
 
 import android.content.Context
 import android.os.Build
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -12,6 +15,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.i18n.AppLanguage
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -19,7 +23,10 @@ import java.io.IOException
 import java.security.SecureRandom
 import java.util.Locale
 
-private val Context.hasuapDataStore: DataStore<Preferences> by preferencesDataStore(name = "hasuap_prefs")
+private val Context.hasuapDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "hasuap_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 /**
  * Per-device subscription HTTP header & HWID settings (stored locally in DataStore).
@@ -224,7 +231,7 @@ class PreferencesRepository(private val context: Context) {
 
     val prefs: Flow<LocalAppPrefs> = context.hasuapDataStore.data
         .catch { err ->
-            if (err is IOException) emit(emptyPreferences()) else throw err
+            if (err is IOException || err is CorruptionException) emit(emptyPreferences()) else throw err
         }
         .map { p ->
             LocalAppPrefs(
@@ -247,31 +254,41 @@ class PreferencesRepository(private val context: Context) {
             )
         }
 
+    private suspend inline fun safeEdit(crossinline transform: (MutablePreferences) -> Unit) {
+        try {
+            context.hasuapDataStore.edit { transform(it) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Best-effort local preference persistence; avoid crashing on transient disk failures
+        }
+    }
+
     suspend fun setLanguage(language: AppLanguage) {
-        context.hasuapDataStore.edit { it[Keys.LANGUAGE] = language.code }
+        safeEdit { it[Keys.LANGUAGE] = language.code }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
-        context.hasuapDataStore.edit { it[Keys.THEME_MODE] = mode.key }
+        safeEdit { it[Keys.THEME_MODE] = mode.key }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {
-        context.hasuapDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+        safeEdit { it[Keys.DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setSelectedProfileId(id: String?) {
-        context.hasuapDataStore.edit {
+        safeEdit {
             if (id.isNullOrBlank()) it.remove(Keys.SELECTED_PROFILE_ID)
             else it[Keys.SELECTED_PROFILE_ID] = id
         }
     }
 
     suspend fun setCoreEngine(engine: CoreEnginePreference) {
-        context.hasuapDataStore.edit { it[Keys.CORE_ENGINE] = engine.key }
+        safeEdit { it[Keys.CORE_ENGINE] = engine.key }
     }
 
     suspend fun ensureHwidInitialized() {
-        context.hasuapDataStore.edit { p ->
+        safeEdit { p ->
             if (p[Keys.HWID_VALUE].isNullOrBlank()) {
                 p[Keys.HWID_VALUE] = HwidConfig.generateRandomHwid()
             }
@@ -279,7 +296,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateHwid(transform: (HwidConfig) -> HwidConfig) {
-        context.hasuapDataStore.edit { p ->
+        safeEdit { p ->
             val current = HwidConfig(
                 enabled = p[Keys.HWID_ENABLED] ?: false,
                 hwid = p[Keys.HWID_VALUE].orEmpty(),
@@ -304,17 +321,17 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun regenerateHwid(): String {
         val fresh = HwidConfig.generateRandomHwid()
-        context.hasuapDataStore.edit { it[Keys.HWID_VALUE] = fresh }
+        safeEdit { it[Keys.HWID_VALUE] = fresh }
         return fresh
     }
 
     suspend fun setTunnelMode(mode: TunnelMode) {
-        context.hasuapDataStore.edit { it[Keys.TUNNEL_MODE] = mode.key }
+        safeEdit { it[Keys.TUNNEL_MODE] = mode.key }
     }
 
     suspend fun updateStealth(transform: (StealthKeepAliveConfig) -> StealthKeepAliveConfig): StealthKeepAliveConfig {
         var result = StealthKeepAliveConfig()
-        context.hasuapDataStore.edit { p ->
+        safeEdit { p ->
             val current = readStealth(p)
             val next = transform(current)
             val cleanPort = next.proxyPort.coerceIn(

@@ -107,6 +107,7 @@ import com.example.ui.theme.MonoTextStyle
 import com.example.vpn.SingBoxCoreBridge
 import com.example.vpn.XrayCoreBridge
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.CancellationException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -688,6 +689,7 @@ internal fun CoreNetworkSubScreen(
                         OutlinedButton(
                             onClick = {
                                 runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                                    .onFailure { onNotify(it.localizedMessage ?: "VPN settings unavailable") }
                             },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -1195,7 +1197,12 @@ internal fun LiveLogsSubScreen(
 
     LaunchedEffect(visible.size, paused) {
         if (!paused && visible.isNotEmpty()) {
-            listState.animateScrollToItem(visible.lastIndex)
+            try {
+                listState.animateScrollToItem(visible.lastIndex)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            }
         }
     }
 

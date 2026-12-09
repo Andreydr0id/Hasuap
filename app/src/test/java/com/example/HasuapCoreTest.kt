@@ -1,6 +1,7 @@
 package com.example
 
 import android.util.Base64
+import com.example.core.ConfigBackupManager
 import com.example.core.LatencyProber
 import com.example.core.ProbeRule
 import com.example.core.ServerMatchStatus
@@ -13,6 +14,7 @@ import com.example.core.SingBoxConfigCompiler
 import com.example.core.UriParser
 import com.example.core.WarpClient
 import com.example.core.XrayConfigCompiler
+import com.example.data.LocalVaultRepository
 import com.example.model.IncyPreset
 import com.example.model.ProtocolType
 import com.example.model.RoutingRule
@@ -27,6 +29,8 @@ import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.model.WarpConfig
 import com.example.model.WarpMode
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,7 +40,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -458,5 +467,141 @@ class HasuapCoreTest {
             ServiceCheckStatus.BLOCKED to ServiceFailReason.HTTP_ERROR,
             ServiceReachabilityChecker.classifyResponse(ProbeRule.STANDARD, 502, "", "", verifiedTls = true)
         )
+    }
+
+    @Test
+    fun `Gemini probe detects 200 OK region-lock pages country codes flags and redirects`() {
+        // Unlocked Wiz page with 45631641,null,true and supported ISO-3 country
+        val unlockedHtml = """<script>window.wiz_global_data={"cfb2h":"boq_assistant-bard-web-server"};[45631641,null,true],[1,2,1,200,"usa"]</script>"""
+        assertEquals(
+            ServiceCheckStatus.AVAILABLE to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 200, "https://gemini.google.com/app?hl=en", unlockedHtml)
+        )
+
+        // 200 OK HTML with escaped apostrophe SSR region-lock message
+        val escapedEnLock = """<html><body><h1>gemini isn&#39;t currently supported in your country</h1></body></html>"""
+        assertEquals(
+            ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 200, "https://gemini.google.com/app?hl=en", escapedEnLock)
+        )
+
+        // 200 OK HTML with Russian region-lock text
+        val ruLock = """<html><body>gemini пока не поддерживается в вашей стране</body></html>"""
+        assertEquals(
+            ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 200, "https://gemini.google.com/app", ruLock)
+        )
+
+        // 200 OK HTML geolocated to Russia (common on mis-geolocated EU VPS)
+        val misGeoVps = """<script>window.wiz_global_data={"cfb2h":"boq_assistant-bard-web-server"};[45631641,null,true],[1,2,1,200,"rus"]</script>"""
+        assertEquals(
+            ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 200, "https://gemini.google.com/app?hl=en", misGeoVps)
+        )
+
+        // 200 OK Wiz HTML with explicit 45631641,null,false
+        val flagDisabled = """<script>window.wiz_global_data={"cfb2h":"boq_assistant-bard-web-server"};[45631641,null,false]</script>"""
+        assertEquals(
+            ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 200, "https://gemini.google.com/app?hl=en", flagDisabled)
+        )
+
+        // Complete 200 OK Wiz HTML with other 456xxxxx flags but missing 45631641,null,true
+        val flagMissing = """<script>window.wiz_global_data={"cfb2h":"boq_assistant-bard-web-server"};[45612345,null,true]</script>"""
+        assertEquals(
+            ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 200, "https://gemini.google.com/app?hl=en", flagMissing, bodyTruncated = false)
+        )
+
+        // Redirect to supported-regions help page or Google sorry page
+        assertEquals(
+            ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 302, "https://support.google.com/gemini/answer/13575153", "")
+        )
+        assertEquals(
+            ServiceCheckStatus.GEO_BLOCKED to ServiceFailReason.NONE,
+            ServiceReachabilityChecker.classifyResponse(ProbeRule.GEMINI, 302, "https://www.google.com/sorry/index", "")
+        )
+    }
+
+    @Test
+    fun `LocalVaultRepository recovers safely from corrupted JSON and skips invalid array items`() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        val vaultFile = File(ctx.filesDir, "hasuap_local_vault.json")
+
+        // Completely malformed JSON falls back to empty state without crashing
+        vaultFile.writeText("{corrupt_json:::[", Charsets.UTF_8)
+        val brokenRepo = LocalVaultRepository(ctx)
+        assertFalse(brokenRepo.hasLocalData())
+        assertTrue(brokenRepo.observeProfiles().first().isEmpty())
+
+        // Partially valid vault: one corrupt/empty entry + one valid profile, plus bad settings type
+        vaultFile.writeText(
+            """
+            {
+              "version": 1,
+              "profiles": [
+                "unexpected_string_entry",
+                {"address": ""},
+                {"id": "p_ok", "name": "Valid Node", "protocol": "trojan", "address": "ok.example.com", "port": 99999}
+              ],
+              "subscriptions": [
+                {"url": "bad"},
+                {"id": "s_ok", "name": "Good Sub", "url": "https://sub.example.com/list"}
+              ],
+              "routingRules": [
+                {"pattern": ""},
+                {"id": "r_ok", "label": "Direct", "pattern": "local.test", "action": "direct"}
+              ]
+            }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val partialRepo = LocalVaultRepository(ctx)
+        val loadedProfiles = partialRepo.observeProfiles().first()
+        val loadedSubs = partialRepo.observeSubscriptions().first()
+        val loadedRules = partialRepo.observeRoutingRules().first()
+        assertEquals(1, loadedProfiles.size)
+        assertEquals("Valid Node", loadedProfiles.first().name)
+        assertEquals(65535, loadedProfiles.first().port)
+        assertEquals(1, loadedSubs.size)
+        assertEquals("Good Sub", loadedSubs.first().name)
+        assertEquals(1, loadedRules.size)
+        assertEquals("local.test", loadedRules.first().pattern)
+
+        vaultFile.delete()
+    }
+
+    @Test
+    fun `ConfigBackupManager parseZipBackup enforces entry size limits and handles partial valid archives`() {
+        val validZip = ByteArrayOutputStream().use { bos ->
+            ZipOutputStream(bos).use { zos ->
+                zos.putNextEntry(ZipEntry("profiles.txt"))
+                zos.write("trojan://pass@fi.example.com:443#FI%20Node\n".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("subscriptions.json"))
+                zos.write("[broken_json".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            bos.toByteArray()
+        }
+        val parsed = ConfigBackupManager.parseZipBackup(validZip)
+        assertEquals(1, parsed.profiles.size)
+        assertEquals("FI Node", parsed.profiles.first().name)
+        assertTrue(parsed.subscriptions.isEmpty())
+
+        // Oversized (> 8 MB) entry must fail fast instead of exhausting heap
+        val bombZip = ByteArrayOutputStream().use { bos ->
+            ZipOutputStream(bos).use { zos ->
+                zos.putNextEntry(ZipEntry("profiles.txt"))
+                val chunk = ByteArray(1024 * 1024) { 'A'.code.toByte() }
+                repeat(9) { zos.write(chunk) }
+                zos.closeEntry()
+            }
+            bos.toByteArray()
+        }
+        val threw = runCatching { ConfigBackupManager.parseZipBackup(bombZip) }.isFailure
+        assertTrue(threw)
     }
 }

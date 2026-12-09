@@ -57,6 +57,8 @@ import com.example.vpn.RootSystemHelper
 import com.example.vpn.XrayCoreBridge
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -75,6 +77,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 data class ActivePingState(
     val pingMs: Int = LatencyProber.PING_UNTESTED,
@@ -255,23 +259,60 @@ class HasuapViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
+    private val vmExceptionHandler = CoroutineExceptionHandler { _, err ->
+        if (err is CancellationException) return@CoroutineExceptionHandler
+        val msg = err.localizedMessage?.take(200) ?: err.javaClass.simpleName
+        LiveLogBuffer.e("ViewModel", "Unhandled coroutine error: $msg")
+        _events.tryEmit(msg)
+    }
+
+    private fun safeLaunch(
+        context: CoroutineContext = EmptyCoroutineContext,
+        block: suspend CoroutineScope.() -> Unit
+    ): Job = viewModelScope.launch(vmExceptionHandler + context) {
+        try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val msg = t.localizedMessage?.take(200) ?: t.javaClass.simpleName
+            LiveLogBuffer.e("ViewModel", "Action failed: $msg")
+            emitMessage(msg)
+        }
+    }
+
+    private fun prepareVpnIntentSafely(): Result<Intent?> = runCatching {
+        VpnService.prepare(appContext)
+    }
+
     val compiledConfig: StateFlow<CompiledSingBoxResult> = combine(
         profiles,
         localPrefs,
         settings,
         routingRules
     ) { list, lp, cfg, rules ->
-        SingBoxConfigCompiler.compile(
-            profiles = list,
-            selectedProfileId = lp.selectedProfileId,
-            settings = cfg,
-            rules = rules,
-            selfPackageName = appContext.packageName,
-            includeTunInbound = lp.stealth.tunnelMode == TunnelMode.TUN,
-            includeMixedInbound = true,
-            mixedListenAddress = lp.stealth.listenAddress,
-            mixedPort = lp.stealth.sanitizedPort
-        )
+        runCatching {
+            SingBoxConfigCompiler.compile(
+                profiles = list,
+                selectedProfileId = lp.selectedProfileId,
+                settings = cfg,
+                rules = rules,
+                selfPackageName = appContext.packageName,
+                includeTunInbound = lp.stealth.tunnelMode == TunnelMode.TUN,
+                includeMixedInbound = true,
+                mixedListenAddress = lp.stealth.listenAddress,
+                mixedPort = lp.stealth.sanitizedPort
+            )
+        }.getOrElse { err ->
+            LiveLogBuffer.e("Compiler", "Preview compile fallback: ${err.message}")
+            CompiledSingBoxResult(
+                json = "{}",
+                outboundCount = 0,
+                routeRuleCount = 0,
+                lineCount = 1,
+                warnings = listOf(err.localizedMessage ?: "Compile error")
+            )
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000L),
@@ -285,11 +326,11 @@ class HasuapViewModel(
             "Hasuap",
             "Session initialized (mode=$modeTag, engine=${coreStatus.value.name}, xray=${if (xrayReady) "ready" else "unavailable"})"
         )
-        LatencyProber.init(appContext)
-        viewModelScope.launch {
+        runCatching { LatencyProber.init(appContext) }
+        safeLaunch {
             prefsRepo.ensureHwidInitialized()
         }
-        viewModelScope.launch {
+        safeLaunch {
             HasuapVpnService.lastError.collect { err ->
                 if (!err.isNullOrBlank()) {
                     emitMessage(err)
@@ -297,7 +338,7 @@ class HasuapViewModel(
                 }
             }
         }
-        viewModelScope.launch {
+        safeLaunch {
             var prevState: ConnectionState? = null
             HasuapVpnService.connectionState.collect { state ->
                 when (state) {
@@ -326,7 +367,7 @@ class HasuapViewModel(
             }
         }
         if (isCloudMode) {
-            viewModelScope.launch {
+            safeLaunch {
                 repository.ensureUserDocument()
                 _hasLocalDataToMigrate.value = localVault.reloadFromDisk().hasData
             }
@@ -370,13 +411,19 @@ class HasuapViewModel(
             launchTunnelAfterPermission(overrideStealth = stealth)
             return
         }
-        val prepareIntent = VpnService.prepare(appContext)
-        if (prepareIntent != null) {
-            _pendingVpnConnect.value = true
-            onRequestVpnPermission(prepareIntent)
-        } else {
-            launchTunnelAfterPermission(overrideStealth = stealth)
-        }
+        prepareVpnIntentSafely()
+            .onSuccess { prepareIntent ->
+                if (prepareIntent != null) {
+                    _pendingVpnConnect.value = true
+                    onRequestVpnPermission(prepareIntent)
+                } else {
+                    launchTunnelAfterPermission(overrideStealth = stealth)
+                }
+            }
+            .onFailure { err ->
+                LiveLogBuffer.e("VpnService", "VpnService.prepare failed: ${err.message}")
+                emitMessage(err.localizedMessage ?: currentStrings().msgVpnPermissionDenied)
+            }
     }
 
     fun onVpnPermissionResult(granted: Boolean) {
@@ -397,152 +444,171 @@ class HasuapViewModel(
         overrideStealth: StealthKeepAliveConfig? = null,
         skipAutoProbe: Boolean = false
     ) {
-        viewModelScope.launch {
-            var cfg = overrideSettings ?: settings.value
-            var nodeList = profiles.value
-            val hasWarpDirect = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
+        safeLaunch {
+            var startedService = false
+            try {
+                var cfg = overrideSettings ?: settings.value
+                var nodeList = profiles.value
+                val hasWarpDirect = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
 
-            // If WARP is enabled without credentials, auto-register a real X25519 account before starting sing-box
-            if (cfg.warpConfig.enabled && !cfg.warpConfig.hasCredentials) {
-                HasuapVpnService.setTestingState()
-                _isRegisteringWarp.value = true
-                val registered = WarpClient.registerAccount(cfg.warpConfig)
-                _isRegisteringWarp.value = false
-                registered.onSuccess { updatedWarp ->
-                    cfg = cfg.copy(warpConfig = updatedWarp)
-                    repository.saveTunnelSettings(cfg)
-                    emitMessage(currentStrings().msgWarpRegistered)
-                }.onFailure { err ->
-                    LiveLogBuffer.e("WARP", "Auto-register on connect failed: ${err.message}")
-                    if (hasWarpDirect) {
-                        HasuapVpnService.resetToDisconnected()
-                        emitMessage("WARP: ${err.localizedMessage ?: "registration failed"}")
-                        return@launch
-                    } else {
-                        emitMessage("WARP disabled: ${err.localizedMessage ?: "no key"}")
+                // If WARP is enabled without credentials, auto-register a real X25519 account before starting sing-box
+                if (cfg.warpConfig.enabled && !cfg.warpConfig.hasCredentials) {
+                    HasuapVpnService.setTestingState()
+                    _isRegisteringWarp.value = true
+                    val registered = try {
+                        WarpClient.registerAccount(cfg.warpConfig)
+                    } finally {
+                        _isRegisteringWarp.value = false
+                    }
+                    var abortLaunch = false
+                    registered.onSuccess { updatedWarp ->
+                        cfg = cfg.copy(warpConfig = updatedWarp)
+                        repository.saveTunnelSettings(cfg)
+                        emitMessage(currentStrings().msgWarpRegistered)
+                    }.onFailure { err ->
+                        LiveLogBuffer.e("WARP", "Auto-register on connect failed: ${err.message}")
+                        if (hasWarpDirect) {
+                            HasuapVpnService.resetToDisconnected()
+                            emitMessage("WARP: ${err.localizedMessage ?: "registration failed"}")
+                            abortLaunch = true
+                        } else {
+                            emitMessage("WARP disabled: ${err.localizedMessage ?: "no key"}")
+                        }
+                    }
+                    if (abortLaunch) return@safeLaunch
+                }
+
+                // Hiddify-style auto-probe when in UrlTest / Fallback and no node has been measured yet
+                if (!skipAutoProbe &&
+                    !hasWarpDirect &&
+                    nodeList.size > 1 &&
+                    cfg.selectionModeEnum != SelectionMode.MANUAL &&
+                    nodeList.none { it.lastPingMs > 0 }
+                ) {
+                    HasuapVpnService.setTestingState()
+                    val measured = LatencyProber.measureAll(nodeList)
+                    if (measured.isNotEmpty()) {
+                        repository.updateProfilePingsBatch(measured)
+                        nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
                     }
                 }
-            }
 
-            // Hiddify-style auto-probe when in UrlTest / Fallback and no node has been measured yet
-            if (!skipAutoProbe &&
-                !hasWarpDirect &&
-                nodeList.size > 1 &&
-                cfg.selectionModeEnum != SelectionMode.MANUAL &&
-                nodeList.none { it.lastPingMs > 0 }
-            ) {
-                HasuapVpnService.setTestingState()
-                val measured = LatencyProber.measureAll(nodeList)
-                if (measured.isNotEmpty()) {
-                    repository.updateProfilePingsBatch(measured)
-                    nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+                val selectedId = overrideSelectedId ?: localPrefs.value.selectedProfileId
+                val chosen = LatencyProber.selectBestNode(
+                    profiles = nodeList,
+                    mode = cfg.selectionModeEnum,
+                    currentSelectedId = selectedId,
+                    toleranceMs = cfg.urlTestToleranceMs
+                )
+                if (chosen != null && overrideSelectedId == null) {
+                    prefsRepo.setSelectedProfileId(chosen.id)
                 }
-            }
-
-            val selectedId = overrideSelectedId ?: localPrefs.value.selectedProfileId
-            val chosen = LatencyProber.selectBestNode(
-                profiles = nodeList,
-                mode = cfg.selectionModeEnum,
-                currentSelectedId = selectedId,
-                toleranceMs = cfg.urlTestToleranceMs
-            )
-            if (chosen != null && overrideSelectedId == null) {
-                prefsRepo.setSelectedProfileId(chosen.id)
-            }
-            val label = when {
-                hasWarpDirect -> "Cloudflare WARP (${cfg.warpConfig.endpoint})"
-                chosen != null -> {
-                    val modePrefix = when (cfg.selectionModeEnum) {
-                        SelectionMode.URLTEST -> "${currentStrings().modeAutoShort} • "
-                        SelectionMode.FALLBACK -> "${currentStrings().modeFallback} • "
-                        SelectionMode.MANUAL -> ""
+                val label = when {
+                    hasWarpDirect -> "Cloudflare WARP (${cfg.warpConfig.endpoint})"
+                    chosen != null -> {
+                        val modePrefix = when (cfg.selectionModeEnum) {
+                            SelectionMode.URLTEST -> "${currentStrings().modeAutoShort} • "
+                            SelectionMode.FALLBACK -> "${currentStrings().modeFallback} • "
+                            SelectionMode.MANUAL -> ""
+                        }
+                        "$modePrefix${chosen.name}"
                     }
-                    "$modePrefix${chosen.name}"
+                    else -> "Hasuap"
                 }
-                else -> "Hasuap"
-            }
 
-            val effectiveSelectedId = chosen?.id ?: selectedId
-            val enginePref = overrideCoreEngine ?: localPrefs.value.coreEngine
-            val xrayAvailable = XrayCoreBridge.isAvailable(appContext)
-            val xrayBridge = if (xrayAvailable) {
-                XrayConfigCompiler.compileBridge(
+                val effectiveSelectedId = chosen?.id ?: selectedId
+                val enginePref = overrideCoreEngine ?: localPrefs.value.coreEngine
+                val xrayAvailable = XrayCoreBridge.isAvailable(appContext)
+                val xrayBridge = if (xrayAvailable) {
+                    XrayConfigCompiler.compileBridge(
+                        profiles = nodeList,
+                        selectedProfileId = effectiveSelectedId,
+                        settings = cfg,
+                        preference = enginePref
+                    )
+                } else {
+                    if (enginePref == CoreEnginePreference.XRAY) {
+                        LiveLogBuffer.w("XrayCore", "Xray-core binary unavailable on this ABI; falling back to sing-box")
+                    }
+                    null
+                }
+                val xrayPorts = xrayBridge?.portByProfileId ?: emptyMap()
+                if (xrayBridge != null) {
+                    LiveLogBuffer.i(
+                        "XrayCore",
+                        "Routing ${xrayBridge.nodeCount} server(s) via native Xray-core (mode=${enginePref.key})"
+                    )
+                }
+
+                val stealth = overrideStealth ?: localPrefs.value.stealth
+                val includeTun = stealth.tunnelMode == TunnelMode.TUN
+                val cachedRuleSets = SingBoxConfigCompiler.findCachedRuleSets(appContext)
+                val compiled = SingBoxConfigCompiler.compile(
                     profiles = nodeList,
                     selectedProfileId = effectiveSelectedId,
                     settings = cfg,
-                    preference = enginePref
+                    rules = routingRules.value,
+                    selfPackageName = appContext.packageName,
+                    includeRemoteRuleSets = false,
+                    localRuleSetPaths = cachedRuleSets,
+                    includeTunInbound = includeTun,
+                    includeMixedInbound = true,
+                    mixedListenAddress = stealth.listenAddress,
+                    mixedPort = stealth.sanitizedPort,
+                    xraySocksPortsByProfileId = xrayPorts
                 )
-            } else {
-                if (enginePref == CoreEnginePreference.XRAY) {
-                    LiveLogBuffer.w("XrayCore", "Xray-core binary unavailable on this ABI; falling back to sing-box")
+                val fallbackCompiled = SingBoxConfigCompiler.compile(
+                    profiles = nodeList,
+                    selectedProfileId = effectiveSelectedId,
+                    settings = cfg,
+                    rules = routingRules.value,
+                    selfPackageName = appContext.packageName,
+                    includeRemoteRuleSets = false,
+                    localRuleSetPaths = emptyMap(),
+                    includeTunInbound = includeTun,
+                    includeMixedInbound = !includeTun,
+                    mixedListenAddress = "127.0.0.1",
+                    mixedPort = stealth.sanitizedPort,
+                    overrideTunStack = if (includeTun) "gvisor" else null,
+                    xraySocksPortsByProfileId = xrayPorts
+                )
+                compiled.warnings.forEach { LiveLogBuffer.w("Compiler", it) }
+
+                val enableIpv6 = cfg.ipv6ModeEnum != Ipv6Mode.DISABLE && cfg.ipv6ModeEnum != Ipv6Mode.IPV4_ONLY
+                HasuapVpnService.start(
+                    context = appContext,
+                    nodeName = label,
+                    configJson = compiled.json,
+                    fallbackConfigJson = fallbackCompiled.json,
+                    mtu = cfg.mtu,
+                    splitMode = cfg.splitModeEnum,
+                    splitPackages = cfg.splitTunnelPackages,
+                    enableIpv6 = enableIpv6,
+                    ruleSetDownloads = SingBoxConfigCompiler.requiredRuleSetDownloads(cfg),
+                    xrayConfigJson = xrayBridge?.configJson.orEmpty(),
+                    xrayReadyPort = xrayBridge?.ports?.firstOrNull() ?: 0,
+                    xrayNodeCount = xrayBridge?.nodeCount ?: 0,
+                    stealth = stealth
+                )
+                startedService = true
+            } catch (ce: CancellationException) {
+                if (!startedService && connectionState.value == ConnectionState.TESTING) {
+                    HasuapVpnService.resetToDisconnected()
                 }
-                null
+                throw ce
+            } catch (t: Throwable) {
+                if (!startedService && connectionState.value == ConnectionState.TESTING) {
+                    HasuapVpnService.resetToDisconnected()
+                }
+                throw t
             }
-            val xrayPorts = xrayBridge?.portByProfileId ?: emptyMap()
-            if (xrayBridge != null) {
-                LiveLogBuffer.i(
-                    "XrayCore",
-                    "Routing ${xrayBridge.nodeCount} server(s) via native Xray-core (mode=${enginePref.key})"
-                )
-            }
-
-            val stealth = overrideStealth ?: localPrefs.value.stealth
-            val includeTun = stealth.tunnelMode == TunnelMode.TUN
-            val cachedRuleSets = SingBoxConfigCompiler.findCachedRuleSets(appContext)
-            val compiled = SingBoxConfigCompiler.compile(
-                profiles = nodeList,
-                selectedProfileId = effectiveSelectedId,
-                settings = cfg,
-                rules = routingRules.value,
-                selfPackageName = appContext.packageName,
-                includeRemoteRuleSets = false,
-                localRuleSetPaths = cachedRuleSets,
-                includeTunInbound = includeTun,
-                includeMixedInbound = true,
-                mixedListenAddress = stealth.listenAddress,
-                mixedPort = stealth.sanitizedPort,
-                xraySocksPortsByProfileId = xrayPorts
-            )
-            val fallbackCompiled = SingBoxConfigCompiler.compile(
-                profiles = nodeList,
-                selectedProfileId = effectiveSelectedId,
-                settings = cfg,
-                rules = routingRules.value,
-                selfPackageName = appContext.packageName,
-                includeRemoteRuleSets = false,
-                localRuleSetPaths = emptyMap(),
-                includeTunInbound = includeTun,
-                includeMixedInbound = !includeTun,
-                mixedListenAddress = "127.0.0.1",
-                mixedPort = stealth.sanitizedPort,
-                overrideTunStack = if (includeTun) "gvisor" else null,
-                xraySocksPortsByProfileId = xrayPorts
-            )
-            compiled.warnings.forEach { LiveLogBuffer.w("Compiler", it) }
-
-            val enableIpv6 = cfg.ipv6ModeEnum != Ipv6Mode.DISABLE && cfg.ipv6ModeEnum != Ipv6Mode.IPV4_ONLY
-            HasuapVpnService.start(
-                context = appContext,
-                nodeName = label,
-                configJson = compiled.json,
-                fallbackConfigJson = fallbackCompiled.json,
-                mtu = cfg.mtu,
-                splitMode = cfg.splitModeEnum,
-                splitPackages = cfg.splitTunnelPackages,
-                enableIpv6 = enableIpv6,
-                ruleSetDownloads = SingBoxConfigCompiler.requiredRuleSetDownloads(cfg),
-                xrayConfigJson = xrayBridge?.configJson.orEmpty(),
-                xrayReadyPort = xrayBridge?.ports?.firstOrNull() ?: 0,
-                xrayNodeCount = xrayBridge?.nodeCount ?: 0,
-                stealth = stealth
-            )
         }
     }
 
     // --- Selection & Latency Probing ---
 
     fun selectProfile(profile: VpnProfile) {
-        viewModelScope.launch {
+        safeLaunch {
             prefsRepo.setSelectedProfileId(profile.id)
             val cfg = settings.value
             val wasPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
@@ -566,7 +632,7 @@ class HasuapViewModel(
     }
 
     fun setSelectionMode(mode: SelectionMode) {
-        viewModelScope.launch {
+        safeLaunch {
             val current = settings.value
             val wasPureWarp = current.warpConfig.enabled && current.warpConfig.modeEnum == WarpMode.DIRECT
             val updated = current.copy(
@@ -585,7 +651,7 @@ class HasuapViewModel(
     }
 
     fun selectPureWarp() {
-        viewModelScope.launch {
+        safeLaunch {
             val updated = settings.value.copy(
                 activePreset = IncyPreset.CUSTOM.key,
                 warpConfig = settings.value.warpConfig.copy(
@@ -606,7 +672,7 @@ class HasuapViewModel(
 
     private fun scheduleAutoActivePing() {
         activePingJob?.cancel()
-        activePingJob = viewModelScope.launch {
+        activePingJob = safeLaunch {
             delay(850L)
             if (connectionState.value == ConnectionState.CONNECTED) {
                 runActivePing(userInitiated = false)
@@ -616,7 +682,7 @@ class HasuapViewModel(
 
     fun pingActiveServer() {
         activePingJob?.cancel()
-        activePingJob = viewModelScope.launch {
+        activePingJob = safeLaunch {
             runActivePing(userInitiated = true)
         }
     }
@@ -624,11 +690,11 @@ class HasuapViewModel(
     private suspend fun runActivePing(userInitiated: Boolean) {
         val cfg = settings.value
         val isPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
-        val profile = activeProfile.value
-        if (!isPureWarp && profile == null) return
+        val targetProfile = activeProfile.value
+        if (!isPureWarp && targetProfile == null) return
 
-        val targetKey = if (isPureWarp) "warp:${cfg.warpConfig.endpoint}" else profile!!.id
-        val targetLabel = if (isPureWarp) "WARP (${cfg.warpConfig.endpoint})" else profile!!.name
+        val targetKey = if (isPureWarp) "warp:${cfg.warpConfig.endpoint}" else targetProfile?.id.orEmpty()
+        val targetLabel = if (isPureWarp) "WARP (${cfg.warpConfig.endpoint})" else targetProfile?.name.orEmpty()
 
         _activePingState.value = ActivePingState(
             pingMs = _activePingState.value.takeIf { it.targetKey == targetKey }?.pingMs
@@ -637,8 +703,8 @@ class HasuapViewModel(
             viaTunnel = false,
             targetKey = targetKey
         )
-        if (!isPureWarp && profile != null && profile.id.isNotBlank()) {
-            _pingingIds.value = _pingingIds.value + profile.id
+        if (!isPureWarp && targetProfile != null && targetProfile.id.isNotBlank()) {
+            _pingingIds.value = _pingingIds.value + targetProfile.id
         }
 
         try {
@@ -650,12 +716,14 @@ class HasuapViewModel(
                 } else {
                     LatencyProber.PING_TIMEOUT
                 }
+            } else if (targetProfile != null) {
+                LatencyProber.measureProfile(targetProfile)
             } else {
-                LatencyProber.measureProfile(profile!!)
+                LatencyProber.PING_TIMEOUT
             }
 
-            if (!isPureWarp && profile != null && profile.id.isNotBlank()) {
-                repository.updateProfilePing(profile.id, ms)
+            if (!isPureWarp && targetProfile != null && targetProfile.id.isNotBlank()) {
+                repository.updateProfilePing(targetProfile.id, ms)
             }
 
             _activePingState.value = ActivePingState(
@@ -674,35 +742,38 @@ class HasuapViewModel(
             _activePingState.value = _activePingState.value.copy(isTesting = false)
             throw ce
         } finally {
-            if (!isPureWarp && profile != null && profile.id.isNotBlank()) {
-                _pingingIds.value = _pingingIds.value - profile.id
+            if (!isPureWarp && targetProfile != null && targetProfile.id.isNotBlank()) {
+                _pingingIds.value = _pingingIds.value - targetProfile.id
             }
         }
     }
 
     fun pingSingle(profile: VpnProfile) {
         if (profile.id.isBlank()) return
-        viewModelScope.launch {
+        safeLaunch {
             _pingingIds.value = _pingingIds.value + profile.id
-            val ms = LatencyProber.measureProfile(profile)
-            repository.updateProfilePing(profile.id, ms)
-            _pingingIds.value = _pingingIds.value - profile.id
-            if (activeProfile.value?.id == profile.id) {
-                _activePingState.value = ActivePingState(
-                    pingMs = ms,
-                    isTesting = false,
-                    viaTunnel = false,
-                    targetKey = profile.id
-                )
+            try {
+                val ms = LatencyProber.measureProfile(profile)
+                repository.updateProfilePing(profile.id, ms)
+                if (activeProfile.value?.id == profile.id) {
+                    _activePingState.value = ActivePingState(
+                        pingMs = ms,
+                        isTesting = false,
+                        viaTunnel = false,
+                        targetKey = profile.id
+                    )
+                }
+                LiveLogBuffer.d("UrlTest", "${profile.name}: ${if (ms > 0) "${ms}ms" else "timeout"} (direct)")
+            } finally {
+                _pingingIds.value = _pingingIds.value - profile.id
             }
-            LiveLogBuffer.d("UrlTest", "${profile.name}: ${if (ms > 0) "${ms}ms" else "timeout"} (direct)")
         }
     }
 
     fun pingAllProfiles() {
         val list = profiles.value
         if (list.isEmpty() || _isPingingAll.value) return
-        viewModelScope.launch {
+        safeLaunch {
             _isPingingAll.value = true
             try {
                 val results = LatencyProber.measureAll(list)
@@ -779,7 +850,7 @@ class HasuapViewModel(
             )
         }
 
-        serviceCheckJob = viewModelScope.launch {
+        serviceCheckJob = safeLaunch {
             try {
                 val results = ServiceReachabilityChecker.checkAll(
                     useTunnelProxy = useTunnel,
@@ -823,7 +894,7 @@ class HasuapViewModel(
             HasuapVpnService.mixedProxyActive.value
         val useTunnel = canTunnel && _serviceCheckState.value.preferTunnel
 
-        viewModelScope.launch {
+        safeLaunch {
             _serviceCheckState.update { state ->
                 state.copy(
                     lastRunViaTunnel = state.lastRunViaTunnel ?: useTunnel,
@@ -836,25 +907,43 @@ class HasuapViewModel(
                     }
                 )
             }
-            val result = ServiceReachabilityChecker.checkSingle(
-                target = target,
-                useTunnelProxy = useTunnel,
-                proxyPort = HasuapVpnService.activeMixedPort.value
-            )
-            _serviceCheckState.update { state ->
-                state.copy(
-                    results = state.results.map { existing ->
-                        if (existing.target.id == serviceId) result else existing
-                    }
+            var finishedResult: ServiceCheckResult? = null
+            try {
+                val result = ServiceReachabilityChecker.checkSingle(
+                    target = target,
+                    useTunnelProxy = useTunnel,
+                    proxyPort = HasuapVpnService.activeMixedPort.value
                 )
+                finishedResult = result
+                _serviceCheckState.update { state ->
+                    state.copy(
+                        results = state.results.map { existing ->
+                            if (existing.target.id == serviceId) result else existing
+                        }
+                    )
+                }
+                val mode = if (useTunnel) "tunnel" else "direct"
+                val summary = when (result.status) {
+                    ServiceCheckStatus.AVAILABLE -> "${result.latencyMs}ms"
+                    ServiceCheckStatus.GEO_BLOCKED -> "geo(${result.httpCode})"
+                    else -> result.failReason.name.lowercase()
+                }
+                LiveLogBuffer.d("ServiceCheck", "${target.name} [$mode]: $summary")
+            } finally {
+                if (finishedResult == null) {
+                    _serviceCheckState.update { state ->
+                        state.copy(
+                            results = state.results.map { existing ->
+                                if (existing.target.id == serviceId && existing.status == ServiceCheckStatus.CHECKING) {
+                                    existing.copy(status = ServiceCheckStatus.IDLE)
+                                } else {
+                                    existing
+                                }
+                            }
+                        )
+                    }
+                }
             }
-            val mode = if (useTunnel) "tunnel" else "direct"
-            val summary = when (result.status) {
-                ServiceCheckStatus.AVAILABLE -> "${result.latencyMs}ms"
-                ServiceCheckStatus.GEO_BLOCKED -> "geo(${result.httpCode})"
-                else -> result.failReason.name.lowercase()
-            }
-            LiveLogBuffer.d("ServiceCheck", "${target.name} [$mode]: $summary")
         }
     }
 
@@ -995,7 +1084,7 @@ class HasuapViewModel(
 
         val cfg = settings.value
         val currentActiveId = activeProfile.value?.id
-        servicePickerJob = viewModelScope.launch {
+        servicePickerJob = safeLaunch {
             try {
                 ServiceServerMatcher.matchServers(
                     context = appContext,
@@ -1051,7 +1140,7 @@ class HasuapViewModel(
         val targetName = _servicePickerState.value.activeTarget.name
         stopServiceServerMatch()
         _servicePickerState.update { it.copy(isOpen = false) }
-        viewModelScope.launch {
+        safeLaunch {
             prefsRepo.setSelectedProfileId(profile.id)
             val cfg = settings.value
             val wasPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
@@ -1077,18 +1166,23 @@ class HasuapViewModel(
                     skipAutoProbe = true
                 )
             } else {
-                val prepareIntent = VpnService.prepare(appContext)
-                if (prepareIntent != null) {
-                    _pendingVpnConnect.value = true
-                    onRequestVpnPermission(prepareIntent)
-                } else {
-                    launchTunnelAfterPermission(
-                        overrideSettings = updated,
-                        overrideSelectedId = profile.id,
-                        overrideStealth = stealth,
-                        skipAutoProbe = true
-                    )
-                }
+                prepareVpnIntentSafely()
+                    .onSuccess { prepareIntent ->
+                        if (prepareIntent != null) {
+                            _pendingVpnConnect.value = true
+                            onRequestVpnPermission(prepareIntent)
+                        } else {
+                            launchTunnelAfterPermission(
+                                overrideSettings = updated,
+                                overrideSelectedId = profile.id,
+                                overrideStealth = stealth,
+                                skipAutoProbe = true
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        emitMessage(err.localizedMessage ?: currentStrings().msgVpnPermissionDenied)
+                    }
             }
         }
     }
@@ -1105,11 +1199,11 @@ class HasuapViewModel(
             addAndFetchSubscription(name = "", url = trimmed, intervalHours = 12)
             return
         }
-        viewModelScope.launch {
+        safeLaunch {
             val parsed = UriParser.parseBulk(trimmed)
             if (parsed.isEmpty()) {
                 emitMessage(currentStrings().msgNothingToImport)
-                return@launch
+                return@safeLaunch
             }
             repository.addProfilesBatch(parsed)
                 .onSuccess { count ->
@@ -1121,7 +1215,7 @@ class HasuapViewModel(
     }
 
     fun importQrFromImageUri(uri: Uri) {
-        viewModelScope.launch {
+        safeLaunch {
             val decoded = QrCodeUtils.decodeFromUri(appContext, uri)
             if (decoded.isNullOrBlank()) {
                 emitMessage(currentStrings().qrNotFoundInImage)
@@ -1133,14 +1227,14 @@ class HasuapViewModel(
     }
 
     fun saveProfile(profile: VpnProfile) {
-        viewModelScope.launch {
+        safeLaunch {
             val clean = profile.copy(
                 name = profile.name.trim().ifBlank { "${profile.address.trim()}:${profile.port}" },
                 address = profile.address.trim()
             )
             if (clean.address.isBlank() || clean.port !in 1..65535) {
                 emitMessage(currentStrings().msgValidationError)
-                return@launch
+                return@safeLaunch
             }
             val result = if (clean.id.isBlank()) {
                 repository.addProfile(clean).map { Unit }
@@ -1152,13 +1246,13 @@ class HasuapViewModel(
     }
 
     fun toggleFavorite(profile: VpnProfile) {
-        viewModelScope.launch {
+        safeLaunch {
             repository.toggleFavorite(profile.id, !profile.favorite)
         }
     }
 
     fun deleteProfile(profile: VpnProfile) {
-        viewModelScope.launch {
+        safeLaunch {
             repository.deleteProfile(profile.id)
                 .onFailure { emitMessage(it.localizedMessage ?: "Delete failed") }
         }
@@ -1170,17 +1264,18 @@ class HasuapViewModel(
             emitMessage(currentStrings().msgValidationError)
             return
         }
-        viewModelScope.launch {
+        safeLaunch {
             _isRefreshingSubs.value = true
             try {
                 val hwidCfg = prefsRepo.prefs.first().hwid
                 val fetched = SubscriptionFetcher.fetch(cleanUrl, hwidConfig = hwidCfg).getOrElse { err ->
                     emitMessage(err.localizedMessage ?: "Failed to fetch subscription")
-                    return@launch
+                    return@safeLaunch
                 }
                 val finalName = name.trim()
                     .ifBlank { fetched.title.orEmpty() }
-                    .ifBlank { Uri.parse(cleanUrl).host ?: "Subscription" }
+                    .ifBlank { runCatching { Uri.parse(cleanUrl).host }.getOrNull().orEmpty() }
+                    .ifBlank { "Subscription" }
                 val nowSec = System.currentTimeMillis() / 1000L
                 val sub = Subscription(
                     name = finalName,
@@ -1195,7 +1290,7 @@ class HasuapViewModel(
                 )
                 val subId = repository.addSubscription(sub).getOrElse { err ->
                     emitMessage(err.localizedMessage ?: "Failed to save subscription")
-                    return@launch
+                    return@safeLaunch
                 }
                 if (fetched.profiles.isNotEmpty()) {
                     repository.addProfilesBatch(fetched.profiles.map { it.copy(subscriptionId = subId) })
@@ -1208,13 +1303,13 @@ class HasuapViewModel(
     }
 
     fun refreshSubscription(sub: Subscription) {
-        viewModelScope.launch {
+        safeLaunch {
             _isRefreshingSubs.value = true
             try {
                 val hwidCfg = prefsRepo.prefs.first().hwid
                 val fetched = SubscriptionFetcher.fetch(sub.url, sub.id, hwidConfig = hwidCfg).getOrElse { err ->
                     emitMessage(err.localizedMessage ?: "Refresh failed")
-                    return@launch
+                    return@safeLaunch
                 }
                 repository.replaceProfilesForSubscription(sub.id, fetched.profiles)
                 repository.updateSubscriptionTelemetry(
@@ -1237,7 +1332,7 @@ class HasuapViewModel(
     fun refreshAllSubscriptions() {
         val list = subscriptions.value
         if (list.isEmpty()) return
-        viewModelScope.launch {
+        safeLaunch {
             _isRefreshingSubs.value = true
             var totalNodes = 0
             try {
@@ -1266,7 +1361,7 @@ class HasuapViewModel(
     }
 
     fun deleteSubscription(sub: Subscription) {
-        viewModelScope.launch {
+        safeLaunch {
             repository.deleteSubscriptionAndNodes(sub.id)
                 .onFailure { emitMessage(it.localizedMessage ?: "Delete failed") }
         }
@@ -1280,7 +1375,7 @@ class HasuapViewModel(
     }
 
     fun updateSettings(transform: (TunnelSettings) -> TunnelSettings) {
-        viewModelScope.launch {
+        safeLaunch {
             val next = transform(settings.value)
             repository.saveTunnelSettings(next)
                 .onFailure { emitMessage(it.localizedMessage ?: "Settings sync error") }
@@ -1289,7 +1384,7 @@ class HasuapViewModel(
 
     fun registerWarpAccount() {
         if (_isRegisteringWarp.value) return
-        viewModelScope.launch {
+        safeLaunch {
             _isRegisteringWarp.value = true
             try {
                 WarpClient.registerAccount(settings.value.warpConfig)
@@ -1313,7 +1408,7 @@ class HasuapViewModel(
 
     fun scanWarpEndpoints() {
         if (_isScanningWarp.value) return
-        viewModelScope.launch {
+        safeLaunch {
             _isScanningWarp.value = true
             try {
                 _warpScanResults.value = WarpClient.scanEndpoints()
@@ -1354,10 +1449,10 @@ class HasuapViewModel(
     }
 
     fun addRoutingRule(rule: RoutingRule) {
-        viewModelScope.launch {
+        safeLaunch {
             if (rule.pattern.isBlank()) {
                 emitMessage(currentStrings().msgValidationError)
-                return@launch
+                return@safeLaunch
             }
             repository.addRoutingRule(rule)
                 .onFailure { emitMessage(it.localizedMessage ?: currentStrings().msgValidationError) }
@@ -1365,13 +1460,13 @@ class HasuapViewModel(
     }
 
     fun toggleRoutingRule(rule: RoutingRule) {
-        viewModelScope.launch {
+        safeLaunch {
             repository.toggleRoutingRule(rule.id, !rule.enabled)
         }
     }
 
     fun deleteRoutingRule(rule: RoutingRule) {
-        viewModelScope.launch {
+        safeLaunch {
             repository.deleteRoutingRule(rule.id)
         }
     }
@@ -1379,7 +1474,7 @@ class HasuapViewModel(
     // Play-compliant installed launcher app discovery (uses <queries> MAIN/LAUNCHER)
     fun loadInstalledApps() {
         if (_installedApps.value.isNotEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        safeLaunch(Dispatchers.IO) {
             val pm = appContext.packageManager
             val byPkg = LinkedHashMap<String, InstalledAppInfo>()
 
@@ -1391,7 +1486,9 @@ class HasuapViewModel(
                 if (pkg == appContext.packageName || byPkg.containsKey(pkg)) return@forEach
                 val flags = ai.applicationInfo?.flags ?: 0
                 val isSystem = (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-                val label = ri.loadLabel(pm)?.toString().orEmpty().ifBlank { pkg }
+                val label = runCatching { ri.loadLabel(pm)?.toString().orEmpty() }
+                    .getOrDefault("")
+                    .ifBlank { pkg }
                 byPkg[pkg] = InstalledAppInfo(pkg, label, isSystem)
             }
 
@@ -1424,24 +1521,24 @@ class HasuapViewModel(
     // --- Export / Import via SAF ---
 
     fun exportSingBoxJson(uri: Uri) {
-        viewModelScope.launch {
+        safeLaunch {
             ConfigBackupManager.exportText(appContext, uri, compiledConfig.value.json)
                 .onSuccess { emitMessage(currentStrings().msgExportSuccess) }
-                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message)) }
+                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message ?: it.javaClass.simpleName)) }
         }
     }
 
     fun exportUriList(uri: Uri, asBase64: Boolean) {
-        viewModelScope.launch {
+        safeLaunch {
             val text = ConfigBackupManager.buildUriList(profiles.value, asBase64)
             ConfigBackupManager.exportText(appContext, uri, text)
                 .onSuccess { emitMessage(currentStrings().msgExportSuccess) }
-                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message)) }
+                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message ?: it.javaClass.simpleName)) }
         }
     }
 
     fun exportZipBackup(uri: Uri) {
-        viewModelScope.launch {
+        safeLaunch {
             ConfigBackupManager.exportZipArchive(
                 context = appContext,
                 uri = uri,
@@ -1452,29 +1549,29 @@ class HasuapViewModel(
                 settings = settings.value
             )
                 .onSuccess { emitMessage(currentStrings().msgExportSuccess) }
-                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message)) }
+                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message ?: it.javaClass.simpleName)) }
         }
     }
 
     fun exportLogs(uri: Uri) {
-        viewModelScope.launch {
+        safeLaunch {
             ConfigBackupManager.exportLogs(appContext, uri, logs.value)
                 .onSuccess { emitMessage(currentStrings().msgExportSuccess) }
-                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message)) }
+                .onFailure { emitMessage(String.format(currentStrings().msgExportFailed, it.message ?: it.javaClass.simpleName)) }
         }
     }
 
     fun importBackupFile(uri: Uri, replaceExisting: Boolean) {
-        viewModelScope.launch {
+        safeLaunch {
             val bundle = ConfigBackupManager.importFromUri(appContext, uri).getOrElse { err ->
-                emitMessage(String.format(currentStrings().msgExportFailed, err.message))
-                return@launch
+                emitMessage(String.format(currentStrings().msgExportFailed, err.message ?: err.javaClass.simpleName))
+                return@safeLaunch
             }
             if (bundle.profiles.isEmpty() && bundle.subscriptions.isEmpty() &&
                 bundle.rules.isEmpty() && bundle.settings == null
             ) {
                 emitMessage(currentStrings().msgNothingToImport)
-                return@launch
+                return@safeLaunch
             }
             if (replaceExisting && bundle.profiles.isNotEmpty()) {
                 repository.deleteAllProfiles()
@@ -1493,19 +1590,19 @@ class HasuapViewModel(
     // --- Local Prefs & Account Cleanup ---
 
     fun setLanguage(language: AppLanguage) {
-        viewModelScope.launch { prefsRepo.setLanguage(language) }
+        safeLaunch { prefsRepo.setLanguage(language) }
     }
 
     fun setThemeMode(mode: com.example.ui.theme.ThemeMode) {
-        viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+        safeLaunch { prefsRepo.setThemeMode(mode) }
     }
 
     fun setDynamicColor(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setDynamicColor(enabled) }
+        safeLaunch { prefsRepo.setDynamicColor(enabled) }
     }
 
     fun setCoreEngine(engine: CoreEnginePreference) {
-        viewModelScope.launch {
+        safeLaunch {
             prefsRepo.setCoreEngine(engine)
             LiveLogBuffer.i("Core", "Proxy engine preference -> ${engine.key}")
             if (connectionState.value == ConnectionState.CONNECTED) {
@@ -1520,14 +1617,20 @@ class HasuapViewModel(
     // --- TUN / Proxy Mode, Stealth & Anti-Kill Keep-Alive ---
 
     fun setTunnelMode(mode: TunnelMode, onRequestVpnPermission: ((Intent) -> Unit)? = null) {
-        viewModelScope.launch {
+        safeLaunch {
             val prev = localPrefs.value.stealth
-            if (prev.tunnelMode == mode) return@launch
+            if (prev.tunnelMode == mode) return@safeLaunch
             val updated = prefsRepo.updateStealth { it.copy(tunnelMode = mode) }
             LiveLogBuffer.i("Mode", "Tunnel mode -> ${mode.key.uppercase()}")
             if (connectionState.value == ConnectionState.CONNECTED) {
                 if (mode == TunnelMode.TUN) {
-                    val prepareIntent = VpnService.prepare(appContext)
+                    val prepResult = prepareVpnIntentSafely()
+                    if (prepResult.isFailure) {
+                        HasuapVpnService.stop(appContext)
+                        emitMessage(currentStrings().msgVpnPermissionDenied)
+                        return@safeLaunch
+                    }
+                    val prepareIntent = prepResult.getOrNull()
                     if (prepareIntent != null) {
                         if (onRequestVpnPermission != null) {
                             _pendingVpnConnect.value = true
@@ -1536,7 +1639,7 @@ class HasuapViewModel(
                             HasuapVpnService.stop(appContext)
                             emitMessage(currentStrings().msgVpnPermissionDenied)
                         }
-                        return@launch
+                        return@safeLaunch
                     }
                 }
                 launchTunnelAfterPermission(
@@ -1551,7 +1654,7 @@ class HasuapViewModel(
         transform: (StealthKeepAliveConfig) -> StealthKeepAliveConfig,
         onRequestVpnPermission: ((Intent) -> Unit)? = null
     ) {
-        viewModelScope.launch {
+        safeLaunch {
             val prev = localPrefs.value.stealth
             val next = prefsRepo.updateStealth(transform)
             val inboundChanged = prev.tunnelMode != next.tunnelMode ||
@@ -1559,7 +1662,12 @@ class HasuapViewModel(
                 prev.allowLan != next.allowLan
             if (inboundChanged && connectionState.value == ConnectionState.CONNECTED) {
                 if (next.tunnelMode == TunnelMode.TUN) {
-                    val prepareIntent = VpnService.prepare(appContext)
+                    val prepResult = prepareVpnIntentSafely()
+                    if (prepResult.isFailure) {
+                        HasuapVpnService.stop(appContext)
+                        return@safeLaunch
+                    }
+                    val prepareIntent = prepResult.getOrNull()
                     if (prepareIntent != null) {
                         if (onRequestVpnPermission != null) {
                             _pendingVpnConnect.value = true
@@ -1567,7 +1675,7 @@ class HasuapViewModel(
                         } else {
                             HasuapVpnService.stop(appContext)
                         }
-                        return@launch
+                        return@safeLaunch
                     }
                 }
                 launchTunnelAfterPermission(
@@ -1582,14 +1690,18 @@ class HasuapViewModel(
 
     fun checkRootAccess() {
         if (_rootStatus.value.checking) return
-        viewModelScope.launch {
+        safeLaunch {
             _rootStatus.update { it.copy(checking = true) }
-            val result = RootSystemHelper.probeRoot()
-            _rootStatus.value = result
-            emitMessage(
-                if (result.granted) currentStrings().msgRootGranted
-                else currentStrings().msgRootDenied
-            )
+            try {
+                val result = RootSystemHelper.probeRoot()
+                _rootStatus.value = result
+                emitMessage(
+                    if (result.granted) currentStrings().msgRootGranted
+                    else currentStrings().msgRootDenied
+                )
+            } finally {
+                _rootStatus.update { it.copy(checking = false) }
+            }
         }
     }
 
@@ -1666,7 +1778,7 @@ class HasuapViewModel(
 
     private fun runRootAction(block: suspend () -> Unit) {
         if (_isRunningRootAction.value) return
-        viewModelScope.launch {
+        safeLaunch {
             _isRunningRootAction.value = true
             try {
                 block()
@@ -1682,7 +1794,7 @@ class HasuapViewModel(
     }
 
     fun updateHwid(transform: (HwidConfig) -> HwidConfig) {
-        viewModelScope.launch {
+        safeLaunch {
             prefsRepo.updateHwid(transform)
             val next = prefsRepo.prefs.first().hwid
             LiveLogBuffer.i(
@@ -1694,7 +1806,7 @@ class HasuapViewModel(
     }
 
     fun regenerateHwid() {
-        viewModelScope.launch {
+        safeLaunch {
             val fresh = prefsRepo.regenerateHwid()
             LiveLogBuffer.i("HWID", "Regenerated app-scoped HWID (${fresh.take(6)}…${fresh.takeLast(4)})")
             emitMessage(currentStrings().msgHwidRegenerated)
@@ -1703,13 +1815,13 @@ class HasuapViewModel(
 
     fun migrateLocalDataToCloud() {
         if (!isCloudMode || _isMigratingLocal.value) return
-        viewModelScope.launch {
+        safeLaunch {
             _isMigratingLocal.value = true
             try {
                 val snap = localVault.reloadFromDisk()
                 if (!snap.hasData) {
                     _hasLocalDataToMigrate.value = false
-                    return@launch
+                    return@safeLaunch
                 }
                 // Map old local subscription IDs to newly created cloud document IDs
                 val subIdMap = mutableMapOf<String, String>()
@@ -1750,7 +1862,7 @@ class HasuapViewModel(
     }
 
     fun clearAllData() {
-        viewModelScope.launch {
+        safeLaunch {
             if (connectionState.value == ConnectionState.CONNECTED) {
                 HasuapVpnService.stop(appContext)
             }

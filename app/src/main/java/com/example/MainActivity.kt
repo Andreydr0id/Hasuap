@@ -149,15 +149,17 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(localPrefs.stealth.blockScreenshots) {
-                if (localPrefs.stealth.blockScreenshots) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                runCatching {
+                    if (localPrefs.stealth.blockScreenshots) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
                 }
             }
 
-            if (crashReport != null) {
-                val trace = crashReport!!
+            val activeCrash = crashReport
+            if (activeCrash != null) {
                 androidx.compose.material3.MaterialTheme {
                     val clipboard = LocalClipboardManager.current
                     AlertDialog(
@@ -165,14 +167,14 @@ class MainActivity : ComponentActivity() {
                         title = { Text("Hasuap crash report") },
                         text = {
                             Text(
-                                text = trace,
+                                text = activeCrash,
                                 fontSize = 11.sp,
                                 modifier = Modifier.verticalScroll(rememberScrollState())
                             )
                         },
                         dismissButton = {
                             TextButton(onClick = {
-                                clipboard.setText(AnnotatedString(trace))
+                                runCatching { clipboard.setText(AnnotatedString(activeCrash)) }
                             }) { Text("Copy") }
                         },
                         confirmButton = {
@@ -321,13 +323,17 @@ private fun HasuapApp(
             initializer {
                 val appCtx = context.applicationContext
                 val localVault = LocalVaultRepository(appCtx)
-                val activeRepo = if (isCloudMode) FirestoreRepository(appCtx) else localVault
+                val cloudRepo = if (isCloudMode) {
+                    runCatching { FirestoreRepository(appCtx) }
+                        .onFailure { Log.e("Hasuap", "Firestore unavailable, falling back to local vault", it) }
+                        .getOrNull()
+                } else null
                 HasuapViewModel(
                     appContext = appCtx,
-                    repository = activeRepo,
+                    repository = cloudRepo ?: localVault,
                     prefsRepo = prefsRepo,
                     localVault = localVault,
-                    isCloudMode = isCloudMode
+                    isCloudMode = cloudRepo != null
                 )
             }
         }
@@ -387,6 +393,14 @@ private fun HasuapApp(
         selectedTab = 0
     }
 
+    val launchSafely: (() -> Unit) -> Unit = { action ->
+        runCatching(action).onFailure { err ->
+            scope.launch {
+                snackbarHostState.showSnackbar(err.localizedMessage ?: "Action unavailable on this device")
+            }
+        }
+    }
+
     // Activity result launchers
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -397,7 +411,9 @@ private fun HasuapApp(
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        vm.requestToggleConnection { intent -> vpnPermissionLauncher.launch(intent) }
+        vm.requestToggleConnection { intent ->
+            launchSafely { vpnPermissionLauncher.launch(intent) }
+        }
     }
 
     val triggerConnect: () -> Unit = {
@@ -405,17 +421,35 @@ private fun HasuapApp(
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            launchSafely { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         } else {
-            vm.requestToggleConnection { intent -> vpnPermissionLauncher.launch(intent) }
+            vm.requestToggleConnection { intent ->
+                launchSafely { vpnPermissionLauncher.launch(intent) }
+            }
         }
     }
 
-    // Zero-permission Photo Picker for QR screenshot decoding
+    // Zero-permission Photo Picker for QR screenshot decoding (with GetContent fallback on older ROMs)
+    val qrLegacyGetContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        uri?.let { vm.importQrFromImageUri(it) }
+    }
+
     val qrPhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         uri?.let { vm.importQrFromImageUri(it) }
+    }
+
+    val launchQrPicker: () -> Unit = {
+        runCatching {
+            qrPhotoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }.onFailure {
+            launchSafely { qrLegacyGetContentLauncher.launch("image/*") }
+        }
     }
 
     // SAF zero-permission export/import launchers
@@ -565,7 +599,9 @@ private fun HasuapApp(
                         isPingingAll = isPingingAll,
                         onToggleConnect = triggerConnect,
                         onSelectTunnelMode = { mode ->
-                            vm.setTunnelMode(mode) { intent -> vpnPermissionLauncher.launch(intent) }
+                            vm.setTunnelMode(mode) { intent ->
+                                launchSafely { vpnPermissionLauncher.launch(intent) }
+                            }
                         },
                         onSelectMode = vm::setSelectionMode,
                         onSelectPureWarp = vm::selectPureWarp,
@@ -651,15 +687,13 @@ private fun HasuapApp(
                         onRefreshSubscription = vm::refreshSubscription,
                         onRefreshAllSubscriptions = vm::refreshAllSubscriptions,
                         onDeleteSubscription = vm::deleteSubscription,
-                        onPickQrImage = {
-                            qrPhotoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
+                        onPickQrImage = launchQrPicker,
                         onImportFile = {
-                            importFileLauncher.launch(
-                                arrayOf("application/json", "application/zip", "text/plain", "*/*")
-                            )
+                            launchSafely {
+                                importFileLauncher.launch(
+                                    arrayOf("application/json", "application/zip", "text/plain", "*/*")
+                                )
+                            }
                         },
                         onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                         modifier = Modifier.weight(1f)
@@ -705,11 +739,13 @@ private fun HasuapApp(
                         onRegenerateHwid = vm::regenerateHwid,
                         onCoreEngineChange = vm::setCoreEngine,
                         onSelectTunnelMode = { mode ->
-                            vm.setTunnelMode(mode) { intent -> vpnPermissionLauncher.launch(intent) }
+                            vm.setTunnelMode(mode) { intent ->
+                                launchSafely { vpnPermissionLauncher.launch(intent) }
+                            }
                         },
                         onUpdateStealth = { transform ->
                             vm.updateStealthKeepAlive(transform) { intent ->
-                                vpnPermissionLauncher.launch(intent)
+                                launchSafely { vpnPermissionLauncher.launch(intent) }
                             }
                         },
                         onCheckRoot = vm::checkRootAccess,
@@ -722,24 +758,26 @@ private fun HasuapApp(
                         onThemeModeChange = vm::setThemeMode,
                         onDynamicColorChange = vm::setDynamicColor,
                         onExportSingBoxJson = {
-                            exportJsonLauncher.launch("hasuap-singbox-$dateStamp.json")
+                            launchSafely { exportJsonLauncher.launch("hasuap-singbox-$dateStamp.json") }
                         },
                         onExportUriPlain = {
-                            exportUriPlainLauncher.launch("hasuap-profiles-$dateStamp.txt")
+                            launchSafely { exportUriPlainLauncher.launch("hasuap-profiles-$dateStamp.txt") }
                         },
                         onExportUriBase64 = {
-                            exportUriBase64Launcher.launch("hasuap-profiles-b64-$dateStamp.txt")
+                            launchSafely { exportUriBase64Launcher.launch("hasuap-profiles-b64-$dateStamp.txt") }
                         },
                         onExportZipBackup = {
-                            exportZipLauncher.launch("hasuap-backup-$dateStamp.zip")
+                            launchSafely { exportZipLauncher.launch("hasuap-backup-$dateStamp.zip") }
                         },
                         onExportLogs = {
-                            exportLogsLauncher.launch("hasuap-logs-$dateStamp.log")
+                            launchSafely { exportLogsLauncher.launch("hasuap-logs-$dateStamp.log") }
                         },
                         onImportBackupFile = {
-                            importFileLauncher.launch(
-                                arrayOf("application/json", "application/zip", "text/plain", "*/*")
-                            )
+                            launchSafely {
+                                importFileLauncher.launch(
+                                    arrayOf("application/json", "application/zip", "text/plain", "*/*")
+                                )
+                            }
                         },
                         onClearLogs = vm::clearLogs,
                         onAuthSuccess = onAuthSuccess,
@@ -760,11 +798,7 @@ private fun HasuapApp(
                 showDashboardQrScanner = false
                 vm.importRawText(text)
             },
-            onPickFromGallery = {
-                qrPhotoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
+            onPickFromGallery = launchQrPicker,
             onDismiss = { showDashboardQrScanner = false }
         )
     }
@@ -783,7 +817,7 @@ private fun HasuapApp(
         onStopScan = vm::stopServiceServerMatch,
         onApplyServer = { profile ->
             vm.applyMatchedServer(profile) { intent ->
-                vpnPermissionLauncher.launch(intent)
+                launchSafely { vpnPermissionLauncher.launch(intent) }
             }
         }
     )

@@ -37,6 +37,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -287,7 +288,7 @@ object ServiceServerMatcher {
                     ready = true
                     break
                 }
-                Thread.sleep(50L)
+                delay(50L)
             }
             if (!ready || !activeProc.isAlive) {
                 return false
@@ -415,7 +416,7 @@ object ServiceServerMatcher {
                     ready = true
                     break
                 }
-                Thread.sleep(50L)
+                delay(50L)
             }
             if (!ready) return false
 
@@ -519,8 +520,8 @@ private class HeadlessProbePlatformInterface(
     appContext: Context
 ) : PlatformInterface {
 
-    private val connectivityManager =
-        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val connectivityManager: ConnectivityManager? =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val dnsExecutor = Executors.newCachedThreadPool()
     private val underlyingNetwork = AtomicReference<Network?>(null)
     @Volatile
@@ -549,13 +550,13 @@ private class HeadlessProbePlatformInterface(
                 publishUpdate(network, listener, linkProperties)
         }
         defaultNetworkCallback = cb
-        runCatching { connectivityManager.registerNetworkCallback(req, cb) }
+        runCatching { connectivityManager?.registerNetworkCallback(req, cb) }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
         val cb = defaultNetworkCallback
         defaultNetworkCallback = null
-        if (cb != null) runCatching { connectivityManager.unregisterNetworkCallback(cb) }
+        if (cb != null) runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
@@ -598,12 +599,12 @@ private class HeadlessProbePlatformInterface(
         override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
         override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                ctx.errnoCode(1)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || dnsExecutor.isShutdown) {
+                runCatching { ctx.errnoCode(1) }
                 return
             }
             val signal = CancellationSignal()
-            ctx.onCancel { signal.cancel() }
+            runCatching { ctx.onCancel { signal.cancel() } }
             val net = underlyingNetwork.get() ?: findBestPhysicalNetwork()
             try {
                 DnsResolver.getInstance().rawQuery(
@@ -613,32 +614,43 @@ private class HeadlessProbePlatformInterface(
                     dnsExecutor,
                     signal,
                     object : DnsResolver.Callback<ByteArray> {
-                        override fun onAnswer(answer: ByteArray, rcode: Int) = ctx.rawSuccess(answer)
+                        override fun onAnswer(answer: ByteArray, rcode: Int) {
+                            runCatching { ctx.rawSuccess(answer) }
+                        }
                         override fun onError(error: DnsResolver.DnsException) {
                             val errno = (error.cause as? ErrnoException)?.errno ?: 1
-                            ctx.errnoCode(errno)
+                            runCatching { ctx.errnoCode(errno) }
                         }
                     }
                 )
-            } catch (_: Exception) {
-                ctx.errnoCode(1)
+            } catch (_: Throwable) {
+                runCatching { ctx.errnoCode(1) }
             }
         }
 
         override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
-            dnsExecutor.execute {
-                try {
-                    val net = underlyingNetwork.get() ?: findBestPhysicalNetwork()
-                    val all = if (net != null) net.getAllByName(domain) else InetAddress.getAllByName(domain)
-                    val filtered = when (network.lowercase()) {
-                        "ip4" -> all.filterIsInstance<Inet4Address>()
-                        "ip6" -> all.filterIsInstance<Inet6Address>()
-                        else -> all.toList()
+            if (dnsExecutor.isShutdown) {
+                runCatching { ctx.errorCode(3) }
+                return
+            }
+            runCatching {
+                dnsExecutor.execute {
+                    try {
+                        val net = underlyingNetwork.get() ?: findBestPhysicalNetwork()
+                        val all = if (net != null) net.getAllByName(domain) else InetAddress.getAllByName(domain)
+                        val filtered = when (network.lowercase()) {
+                            "ip4" -> all.filterIsInstance<Inet4Address>()
+                            "ip6" -> all.filterIsInstance<Inet6Address>()
+                            else -> all.toList()
+                        }
+                        val joined = filtered.mapNotNull { it.hostAddress }.joinToString("\n")
+                        runCatching { ctx.success(joined) }
+                    } catch (_: Throwable) {
+                        runCatching { ctx.errorCode(3) }
                     }
-                    ctx.success(filtered.mapNotNull { it.hostAddress }.joinToString("\n"))
-                } catch (_: Exception) {
-                    ctx.errorCode(3)
                 }
+            }.onFailure {
+                runCatching { ctx.errorCode(3) }
             }
         }
     }
@@ -675,35 +687,39 @@ private class HeadlessProbePlatformInterface(
 
     fun shutdown() {
         closeDefaultInterfaceMonitor(null)
-        dnsExecutor.shutdownNow()
+        runCatching { dnsExecutor.shutdownNow() }
     }
 
-    private fun findBestPhysicalNetwork(): Network? = runCatching {
-        val active = connectivityManager.activeNetwork
-        if (active != null) {
-            val caps = connectivityManager.getNetworkCapabilities(active)
-            if (caps != null &&
+    private fun findBestPhysicalNetwork(): Network? {
+        val cm = connectivityManager ?: return null
+        return runCatching {
+            val active = cm.activeNetwork
+            if (active != null) {
+                val caps = cm.getNetworkCapabilities(active)
+                if (caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) return@runCatching active
+            }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            ) return@runCatching active
-        }
-        @Suppress("DEPRECATION")
-        connectivityManager.allNetworks.firstOrNull { net ->
-            val caps = connectivityManager.getNetworkCapabilities(net) ?: return@firstOrNull false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-        }
-    }.getOrNull()
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            }
+        }.getOrNull()
+    }
 
     private fun publishUpdate(
         network: Network,
         listener: InterfaceUpdateListener,
         lp: LinkProperties? = null
     ) {
+        val cm = connectivityManager ?: return
         runCatching {
-            val caps = connectivityManager.getNetworkCapabilities(network)
+            val caps = cm.getNetworkCapabilities(network)
             if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
-            val props = lp ?: connectivityManager.getLinkProperties(network) ?: return
+            val props = lp ?: cm.getLinkProperties(network) ?: return
             val name = props.interfaceName?.takeIf { it.isNotBlank() } ?: return
             val idx = runCatching { NetworkInterface.getByName(name)?.index ?: -1 }.getOrDefault(-1)
             val metered = caps?.let { !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) } ?: false
@@ -716,13 +732,14 @@ private class HeadlessProbePlatformInterface(
         private var i = 0
         override fun hasNext(): Boolean = i < items.size
         override fun len(): Int = items.size
-        override fun next(): String = items[i++]
+        override fun next(): String = if (i < items.size) items[i++] else ""
     }
 
     private class SimpleInterfaceIterator(private val items: List<LibboxNetworkInterface>) :
         NetworkInterfaceIterator {
         private var i = 0
         override fun hasNext(): Boolean = i < items.size
-        override fun next(): LibboxNetworkInterface = items[i++]
+        override fun next(): LibboxNetworkInterface =
+            if (i < items.size) items[i++] else LibboxNetworkInterface()
     }
 }

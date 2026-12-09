@@ -53,8 +53,8 @@ class AndroidPlatformInterface(
     private val onTunOpened: (ParcelFileDescriptor) -> Unit
 ) : PlatformInterface {
 
-    private val connectivityManager =
-        vpnService.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val connectivityManager: ConnectivityManager? =
+        vpnService.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val dnsExecutor = Executors.newCachedThreadPool()
     private val underlyingNetwork = AtomicReference<Network?>(null)
 
@@ -68,8 +68,10 @@ class AndroidPlatformInterface(
 
     override fun autoDetectInterfaceControl(fd: Int) {
         if (!tunEnabledProvider()) return
-        if (!vpnService.protect(fd)) {
-            LiveLogBuffer.w("Platform", "VpnService.protect($fd) returned false")
+        runCatching {
+            if (!vpnService.protect(fd)) {
+                LiveLogBuffer.w("Platform", "VpnService.protect($fd) returned false")
+            }
         }
     }
 
@@ -88,10 +90,12 @@ class AndroidPlatformInterface(
         // IPv4 TUN addresses
         var hasIpv4Addr = false
         val inet4Addr = options.inet4Address
-        while (inet4Addr.hasNext()) {
+        while (inet4Addr != null && inet4Addr.hasNext()) {
             val p = inet4Addr.next()
-            builder.addAddress(p.address(), p.prefix())
-            hasIpv4Addr = true
+            runCatching {
+                builder.addAddress(p.address(), p.prefix())
+                hasIpv4Addr = true
+            }
         }
         if (!hasIpv4Addr) {
             builder.addAddress("172.19.0.1", 30)
@@ -100,10 +104,12 @@ class AndroidPlatformInterface(
         // IPv6 TUN addresses
         var hasIpv6Addr = false
         val inet6Addr = options.inet6Address
-        while (inet6Addr.hasNext()) {
+        while (inet6Addr != null && inet6Addr.hasNext()) {
             val p = inet6Addr.next()
-            builder.addAddress(p.address(), p.prefix())
-            hasIpv6Addr = true
+            runCatching {
+                builder.addAddress(p.address(), p.prefix())
+                hasIpv6Addr = true
+            }
         }
 
         if (options.autoRoute) {
@@ -126,7 +132,7 @@ class AndroidPlatformInterface(
                     }
                 }
                 if (!addedV4) {
-                    builder.addRoute("0.0.0.0", 0)
+                    runCatching { builder.addRoute("0.0.0.0", 0) }
                 }
                 options.inet4RouteExcludeAddress?.let { iter ->
                     while (iter.hasNext()) {
@@ -151,7 +157,7 @@ class AndroidPlatformInterface(
                         }
                     }
                     if (!addedV6) {
-                        builder.addRoute("::", 0)
+                        runCatching { builder.addRoute("::", 0) }
                     }
                     options.inet6RouteExcludeAddress?.let { iter ->
                         while (iter.hasNext()) {
@@ -165,12 +171,12 @@ class AndroidPlatformInterface(
             } else {
                 val addedV4 = applyRouteIterator(builder, options.inet4RouteRange)
                 if (!addedV4) {
-                    builder.addRoute("0.0.0.0", 0)
+                    runCatching { builder.addRoute("0.0.0.0", 0) }
                 }
                 if (hasIpv6Addr) {
                     val addedV6 = applyRouteIterator(builder, options.inet6RouteRange)
                     if (!addedV6) {
-                        builder.addRoute("::", 0)
+                        runCatching { builder.addRoute("::", 0) }
                     }
                 }
             }
@@ -180,7 +186,7 @@ class AndroidPlatformInterface(
                 val port = options.httpProxyServerPort
                 if (!host.isNullOrBlank() && port in 1..65535) {
                     val bypass = options.httpProxyBypassDomain.toList()
-                    builder.setHttpProxy(ProxyInfo.buildDirectProxy(host, port, bypass))
+                    runCatching { builder.setHttpProxy(ProxyInfo.buildDirectProxy(host, port, bypass)) }
                 }
             }
 
@@ -266,7 +272,7 @@ class AndroidPlatformInterface(
 
         defaultNetworkCallback = callback
         runCatching {
-            connectivityManager.registerNetworkCallback(request, callback)
+            connectivityManager?.registerNetworkCallback(request, callback)
         }.onFailure { err ->
             LiveLogBuffer.w("Platform", "registerNetworkCallback failed: ${err.message}")
         }
@@ -276,19 +282,22 @@ class AndroidPlatformInterface(
         val cb = defaultNetworkCallback
         defaultNetworkCallback = null
         if (cb != null) {
-            runCatching { connectivityManager.unregisterNetworkCallback(cb) }
+            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         }
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
         val networkByIface = mutableMapOf<String, Pair<LinkProperties, NetworkCapabilities?>>()
-        runCatching {
-            @Suppress("DEPRECATION")
-            connectivityManager.allNetworks.forEach { net ->
-                val lp = connectivityManager.getLinkProperties(net) ?: return@forEach
-                val name = lp.interfaceName ?: return@forEach
-                val caps = connectivityManager.getNetworkCapabilities(net)
-                networkByIface[name] = lp to caps
+        val cm = connectivityManager
+        if (cm != null) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                cm.allNetworks.forEach { net ->
+                    val lp = cm.getLinkProperties(net) ?: return@forEach
+                    val name = lp.interfaceName ?: return@forEach
+                    val caps = cm.getNetworkCapabilities(net)
+                    networkByIface[name] = lp to caps
+                }
             }
         }
 
@@ -364,12 +373,12 @@ class AndroidPlatformInterface(
         override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
         override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                ctx.errnoCode(1)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || dnsExecutor.isShutdown) {
+                runCatching { ctx.errnoCode(1) }
                 return
             }
             val signal = CancellationSignal()
-            ctx.onCancel { signal.cancel() }
+            runCatching { ctx.onCancel { signal.cancel() } }
             val net = underlyingNetwork.get() ?: findBestPhysicalNetwork()
             try {
                 DnsResolver.getInstance().rawQuery(
@@ -380,36 +389,44 @@ class AndroidPlatformInterface(
                     signal,
                     object : DnsResolver.Callback<ByteArray> {
                         override fun onAnswer(answer: ByteArray, rcode: Int) {
-                            ctx.rawSuccess(answer)
+                            runCatching { ctx.rawSuccess(answer) }
                         }
 
                         override fun onError(error: DnsResolver.DnsException) {
                             val errno = (error.cause as? ErrnoException)?.errno ?: 1
-                            ctx.errnoCode(errno)
+                            runCatching { ctx.errnoCode(errno) }
                         }
                     }
                 )
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 LiveLogBuffer.w("LocalDNS", "rawQuery error: ${e.message}")
-                ctx.errnoCode(1)
+                runCatching { ctx.errnoCode(1) }
             }
         }
 
         override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
-            dnsExecutor.execute {
-                try {
-                    val net = underlyingNetwork.get() ?: findBestPhysicalNetwork()
-                    val all = if (net != null) net.getAllByName(domain) else InetAddress.getAllByName(domain)
-                    val filtered = when (network.lowercase()) {
-                        "ip4" -> all.filterIsInstance<Inet4Address>()
-                        "ip6" -> all.filterIsInstance<Inet6Address>()
-                        else -> all.toList()
+            if (dnsExecutor.isShutdown) {
+                runCatching { ctx.errorCode(3) }
+                return
+            }
+            runCatching {
+                dnsExecutor.execute {
+                    try {
+                        val net = underlyingNetwork.get() ?: findBestPhysicalNetwork()
+                        val all = if (net != null) net.getAllByName(domain) else InetAddress.getAllByName(domain)
+                        val filtered = when (network.lowercase()) {
+                            "ip4" -> all.filterIsInstance<Inet4Address>()
+                            "ip6" -> all.filterIsInstance<Inet6Address>()
+                            else -> all.toList()
+                        }
+                        val joined = filtered.mapNotNull { it.hostAddress }.joinToString("\n")
+                        runCatching { ctx.success(joined) }
+                    } catch (_: Throwable) {
+                        runCatching { ctx.errorCode(3) }
                     }
-                    val joined = filtered.mapNotNull { it.hostAddress }.joinToString("\n")
-                    ctx.success(joined)
-                } catch (_: Exception) {
-                    ctx.errorCode(3) // NXDOMAIN / resolution failure
                 }
+            }.onFailure {
+                runCatching { ctx.errorCode(3) }
             }
         }
     }
@@ -423,8 +440,9 @@ class AndroidPlatformInterface(
     ): ConnectionOwner {
         val owner = ConnectionOwner()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val cm = connectivityManager ?: return owner
             runCatching {
-                val uid = connectivityManager.getConnectionOwnerUid(
+                val uid = cm.getConnectionOwnerUid(
                     ipProtocol,
                     InetSocketAddress(sourceAddress, sourcePort),
                     InetSocketAddress(destinationAddress, destinationPort)
@@ -456,21 +474,24 @@ class AndroidPlatformInterface(
     }
 
     override fun sendNotification(notification: Notification) {
-        val title = notification.title.orEmpty()
-        val body = notification.body.orEmpty()
-        LiveLogBuffer.i("sing-box", listOf(title, body).filter { it.isNotBlank() }.joinToString(": "))
+        runCatching {
+            val title = notification.title.orEmpty()
+            val body = notification.body.orEmpty()
+            LiveLogBuffer.i("sing-box", listOf(title, body).filter { it.isNotBlank() }.joinToString(": "))
+        }
     }
 
     fun shutdown() {
         closeDefaultInterfaceMonitor(null)
-        dnsExecutor.shutdownNow()
+        runCatching { dnsExecutor.shutdownNow() }
     }
 
     private fun findBestPhysicalNetwork(exclude: Network? = null): Network? {
+        val cm = connectivityManager ?: return null
         return runCatching {
-            val active = connectivityManager.activeNetwork
+            val active = cm.activeNetwork
             if (active != null && active != exclude) {
-                val caps = connectivityManager.getNetworkCapabilities(active)
+                val caps = cm.getNetworkCapabilities(active)
                 if (caps != null &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -479,9 +500,9 @@ class AndroidPlatformInterface(
                 }
             }
             @Suppress("DEPRECATION")
-            connectivityManager.allNetworks.firstOrNull { net ->
+            cm.allNetworks.firstOrNull { net ->
                 if (net == exclude) return@firstOrNull false
-                val caps = connectivityManager.getNetworkCapabilities(net) ?: return@firstOrNull false
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             }
@@ -494,12 +515,13 @@ class AndroidPlatformInterface(
         linkProperties: LinkProperties? = null,
         caps: NetworkCapabilities? = null
     ) {
+        val cm = connectivityManager ?: return
         runCatching {
-            val resolvedCaps = caps ?: connectivityManager.getNetworkCapabilities(network)
+            val resolvedCaps = caps ?: cm.getNetworkCapabilities(network)
             if (resolvedCaps != null && !resolvedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
                 return
             }
-            val lp = linkProperties ?: connectivityManager.getLinkProperties(network) ?: return
+            val lp = linkProperties ?: cm.getLinkProperties(network) ?: return
             val ifaceName = lp.interfaceName?.takeIf { it.isNotBlank() } ?: return
             val ifaceIndex = runCatching { NetworkInterface.getByName(ifaceName)?.index ?: -1 }
                 .getOrDefault(-1)
@@ -556,7 +578,7 @@ class AndroidPlatformInterface(
         private var index = 0
         override fun hasNext(): Boolean = index < items.size
         override fun len(): Int = items.size
-        override fun next(): String = items[index++]
+        override fun next(): String = if (index < items.size) items[index++] else ""
     }
 
     private class ListNetworkInterfaceIterator(
@@ -564,7 +586,8 @@ class AndroidPlatformInterface(
     ) : NetworkInterfaceIterator {
         private var index = 0
         override fun hasNext(): Boolean = index < items.size
-        override fun next(): LibboxNetworkInterface = items[index++]
+        override fun next(): LibboxNetworkInterface =
+            if (index < items.size) items[index++] else LibboxNetworkInterface()
     }
 
     companion object {

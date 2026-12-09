@@ -11,6 +11,7 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.SystemProxyStatus
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -60,6 +61,9 @@ object SingBoxCoreBridge {
             val workDir = File(baseDir, "sing-box").apply { mkdirs() }
             val tempDir = File(appCtx.cacheDir, "sing-box").apply { mkdirs() }
             val stderr = File(tempDir, "stderr.log")
+            if (stderr.exists() && stderr.length() > 256L * 1024L) {
+                runCatching { stderr.writeText("") }
+            }
             stderrFile = stderr
 
             val options = SetupOptions().apply {
@@ -124,28 +128,34 @@ object SingBoxCoreBridge {
                         }
 
                     override fun serviceReload() {
-                        LiveLogBuffer.i("SingBoxCore", "Core requested reload")
-                        onServiceReload()
+                        runCatching {
+                            LiveLogBuffer.i("SingBoxCore", "Core requested reload")
+                            onServiceReload()
+                        }
                     }
 
                     override fun serviceStop() {
-                        LiveLogBuffer.i("SingBoxCore", "Core requested stop")
-                        onServiceStop()
+                        runCatching {
+                            LiveLogBuffer.i("SingBoxCore", "Core requested stop")
+                            onServiceStop()
+                        }
                     }
 
                     override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
 
                     override fun writeDebugMessage(message: String) {
-                        val trimmed = message.trim()
-                        if (trimmed.isEmpty()) return
-                        when {
-                            trimmed.contains("ERROR", ignoreCase = true) ||
-                                trimmed.contains("FATAL", ignoreCase = true) ->
-                                LiveLogBuffer.e("sing-box", trimmed)
-                            trimmed.contains("WARN", ignoreCase = true) ->
-                                LiveLogBuffer.w("sing-box", trimmed)
-                            else ->
-                                LiveLogBuffer.d("sing-box", trimmed)
+                        runCatching {
+                            val trimmed = message.trim()
+                            if (trimmed.isEmpty()) return
+                            when {
+                                trimmed.contains("ERROR", ignoreCase = true) ||
+                                    trimmed.contains("FATAL", ignoreCase = true) ->
+                                    LiveLogBuffer.e("sing-box", trimmed)
+                                trimmed.contains("WARN", ignoreCase = true) ->
+                                    LiveLogBuffer.w("sing-box", trimmed)
+                                else ->
+                                    LiveLogBuffer.d("sing-box", trimmed)
+                            }
                         }
                     }
                 }
@@ -213,8 +223,23 @@ object SingBoxCoreBridge {
     private fun logRecentStderrIfAny() {
         val file = stderrFile ?: return
         runCatching {
-            if (!file.exists() || file.length() == 0L) return
-            val tail = file.readLines().takeLast(4).joinToString(" | ").trim()
+            if (!file.exists()) return
+            val len = file.length()
+            if (len <= 0L) return
+            val readLen = minOf(len, 4096L).toInt()
+            val buf = ByteArray(readLen)
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek((len - readLen).coerceAtLeast(0L))
+                raf.readFully(buf)
+            }
+            val tail = String(buf, Charsets.UTF_8)
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+                .takeLast(4)
+                .joinToString(" | ")
+                .trim()
             if (tail.isNotEmpty()) {
                 LiveLogBuffer.d("sing-box-stderr", tail.take(400))
             }

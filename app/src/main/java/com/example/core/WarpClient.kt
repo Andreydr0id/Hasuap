@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 object WarpClient {
     private const val REG_URL = "https://api.cloudflareclient.com/v0a2158/reg"
     private const val DEFAULT_WARP_PEER_KEY = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
+    private const val MAX_RESPONSE_BYTES = 512 * 1024
 
     private val P = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
     private val A24 = BigInteger.valueOf(121665)
@@ -101,7 +102,18 @@ object WarpClient {
                     if (!resp.isSuccessful) {
                         error("Cloudflare API HTTP ${resp.code}: ${resp.message}")
                     }
-                    val respText = resp.body?.string().orEmpty()
+                    val bodyStream = resp.body?.byteStream() ?: error("Empty WARP response")
+                    val buf = ByteArray(4096)
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0
+                    while (true) {
+                        val n = bodyStream.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_RESPONSE_BYTES) error("WARP API response too large")
+                        out.write(buf, 0, n)
+                    }
+                    val respText = out.toByteArray().toString(Charsets.UTF_8)
                     val json = JSONObject(respText)
                     val cfg = json.getJSONObject("config")
                     val clientId = cfg.optString("client_id")

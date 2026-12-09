@@ -24,6 +24,8 @@ import com.example.model.ConnectionState
 import com.example.model.CoreEngineStatus
 import com.example.model.SplitTunnelMode
 import com.example.model.TrafficSnapshot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,13 +46,30 @@ import java.util.concurrent.atomic.AtomicLong
 
 class HasuapVpnService : VpnService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        val msg = throwable.message?.take(220) ?: throwable.javaClass.simpleName
+        LiveLogBuffer.e("VpnService", "Service coroutine error: $msg")
+        _lastError.value = msg
+        if (_connectionState.value != ConnectionState.CONNECTED) {
+            _connectionState.value = ConnectionState.ERROR
+        }
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private val connectGeneration = AtomicLong(0L)
+    private val tunLock = Any()
+
+    @Volatile
     private var platformInterface: AndroidPlatformInterface? = null
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+    @Volatile
     private var tunnelJob: Job? = null
+    @Volatile
     private var statsJob: Job? = null
+    @Volatile
     private var ruleSetSyncJob: Job? = null
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile
@@ -113,7 +132,16 @@ class HasuapVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        if (action == null) {
+            // Avoid ForegroundServiceDidNotStartInTimeException if OS delivers a null intent
+            ensureNotificationChannels()
+            promoteToForeground(currentNodeName, _coreStatus.value)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopSelf(startId) }
+            return START_NOT_STICKY
+        }
+        when (action) {
             ACTION_DISCONNECT -> {
                 stopTunnelAsync()
                 return START_NOT_STICKY
@@ -159,7 +187,7 @@ class HasuapVpnService : VpnService() {
                         }
                     }
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_CONNECT -> {
                 val nodeName = intent.getStringExtra(EXTRA_NODE_NAME).orEmpty().ifBlank { "Auto" }
@@ -224,7 +252,12 @@ class HasuapVpnService : VpnService() {
                 _activeNodeLabel.value = nodeName
 
                 ensureNotificationChannels()
-                promoteToForeground(nodeName, engineStatus)
+                if (!promoteToForeground(nodeName, engineStatus)) {
+                    _lastError.value = "Foreground service start blocked by system"
+                    _connectionState.value = ConnectionState.ERROR
+                    runCatching { stopSelf(startId) }
+                    return START_NOT_STICKY
+                }
                 startTunnelAsync(
                     nodeName = nodeName,
                     configJson = configJson,
@@ -241,20 +274,25 @@ class HasuapVpnService : VpnService() {
                 )
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
-    private fun promoteToForeground(nodeName: String, engineStatus: CoreEngineStatus) {
-        val notification = buildNotification(nodeName, engineStatus)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    private fun promoteToForeground(nodeName: String, engineStatus: CoreEngineStatus): Boolean {
+        return runCatching {
+            val notification = buildNotification(nodeName, engineStatus)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.onFailure { err ->
+            LiveLogBuffer.e("VpnService", "promoteToForeground failed: ${err.message}")
+        }.getOrDefault(false)
     }
 
     private fun syncWakeLock(shouldHold: Boolean) {
@@ -295,14 +333,16 @@ class HasuapVpnService : VpnService() {
             tunEnabledProvider = { currentTunnelMode == TunnelMode.TUN },
             discreetSessionProvider = { currentDiscreetNotification },
             onTunOpened = { newPfd ->
-                val old = tunInterface
-                tunInterface = newPfd
-                if (old != null) {
-                    if (old.fd == newPfd.fd) {
-                        // Detach stale Java wrapper so GC finalization cannot close the reused kernel fd.
-                        runCatching { old.detachFd() }
-                    } else {
-                        runCatching { old.close() }
+                synchronized(tunLock) {
+                    val old = tunInterface
+                    tunInterface = newPfd
+                    if (old != null) {
+                        if (old.fd == newPfd.fd) {
+                            // Detach stale Java wrapper so GC finalization cannot close the reused kernel fd.
+                            runCatching { old.detachFd() }
+                        } else {
+                            runCatching { old.close() }
+                        }
                     }
                 }
             }
@@ -315,8 +355,10 @@ class HasuapVpnService : VpnService() {
             _xrayActive.value = false
         }
         _mixedProxyActive.value = false
-        runCatching { tunInterface?.close() }
-        tunInterface = null
+        synchronized(tunLock) {
+            runCatching { tunInterface?.close() }
+            tunInterface = null
+        }
         platformInterface?.shutdown()
         platformInterface = null
     }
@@ -602,8 +644,8 @@ class HasuapVpnService : VpnService() {
         _lastError.value = reason
         _connectionState.value = ConnectionState.ERROR
         _traffic.value = TrafficSnapshot()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { stopSelf() }
     }
 
     private fun stopTunnelAsync() {
@@ -624,8 +666,8 @@ class HasuapVpnService : VpnService() {
             _connectionState.value = ConnectionState.DISCONNECTED
             _traffic.value = TrafficSnapshot()
             LiveLogBuffer.i("VpnService", "Tunnel disconnected")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopSelf() }
         }
     }
 
@@ -716,79 +758,90 @@ class HasuapVpnService : VpnService() {
 
     private fun ensureNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            val standard = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.vpn_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.vpn_channel_description)
-                setShowBadge(false)
+            runCatching {
+                val nm = getSystemService(NotificationManager::class.java) ?: return
+                val standard = NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.vpn_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.vpn_channel_description)
+                    setShowBadge(false)
+                }
+                val silent = NotificationChannel(
+                    SILENT_CHANNEL_ID,
+                    getString(R.string.vpn_silent_channel_name),
+                    NotificationManager.IMPORTANCE_MIN
+                ).apply {
+                    description = getString(R.string.vpn_silent_channel_description)
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                    enableLights(false)
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
+                }
+                nm.createNotificationChannel(standard)
+                nm.createNotificationChannel(silent)
             }
-            val silent = NotificationChannel(
-                SILENT_CHANNEL_ID,
-                getString(R.string.vpn_silent_channel_name),
-                NotificationManager.IMPORTANCE_MIN
-            ).apply {
-                description = getString(R.string.vpn_silent_channel_description)
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-                enableLights(false)
-                lockscreenVisibility = Notification.VISIBILITY_SECRET
-            }
-            nm.createNotificationChannel(standard)
-            nm.createNotificationChannel(silent)
         }
     }
 
     private fun buildNotification(nodeName: String, engineStatus: CoreEngineStatus): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            1,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val disconnectIntent = PendingIntent.getService(
-            this,
-            2,
-            Intent(this, HasuapVpnService::class.java).setAction(ACTION_DISCONNECT),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        return runCatching {
+            val openIntent = PendingIntent.getActivity(
+                this,
+                1,
+                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val disconnectIntent = PendingIntent.getService(
+                this,
+                2,
+                Intent(this, HasuapVpnService::class.java).setAction(ACTION_DISCONNECT),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
-        if (currentDiscreetNotification) {
-            return NotificationCompat.Builder(this, SILENT_CHANNEL_ID)
+            if (currentDiscreetNotification) {
+                return@runCatching NotificationCompat.Builder(this, SILENT_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_vpn_notification)
+                    .setContentTitle(getString(R.string.vpn_notification_discreet_title))
+                    .setContentText(getString(R.string.vpn_notification_discreet_text))
+                    .setOngoing(true)
+                    .setSilent(true)
+                    .setPriority(NotificationCompat.PRIORITY_MIN)
+                    .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                    .setContentIntent(openIntent)
+                    .build()
+            }
+
+            val text = when {
+                currentTunnelMode == TunnelMode.PROXY -> {
+                    val host = if (currentAllowLan) "0.0.0.0" else "127.0.0.1"
+                    getString(R.string.vpn_notification_proxy, host, currentMixedPort, nodeName)
+                }
+                engineStatus == CoreEngineStatus.NATIVE_LIBBOX ->
+                    getString(R.string.vpn_notification_connected, nodeName)
+                else ->
+                    getString(R.string.vpn_notification_control_plane, nodeName)
+            }
+            NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_vpn_notification)
-                .setContentTitle(getString(R.string.vpn_notification_discreet_title))
-                .setContentText(getString(R.string.vpn_notification_discreet_text))
+                .setContentTitle(getString(R.string.app_name))
+                .setContentText(text)
                 .setOngoing(true)
-                .setSilent(true)
-                .setPriority(NotificationCompat.PRIORITY_MIN)
-                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setContentIntent(openIntent)
+                .addAction(0, getString(R.string.vpn_notification_disconnect), disconnectIntent)
+                .build()
+        }.getOrElse {
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_vpn_notification)
+                .setContentTitle("Hasuap")
+                .setContentText(nodeName)
+                .setOngoing(true)
                 .build()
         }
-
-        val text = when {
-            currentTunnelMode == TunnelMode.PROXY -> {
-                val host = if (currentAllowLan) "0.0.0.0" else "127.0.0.1"
-                getString(R.string.vpn_notification_proxy, host, currentMixedPort, nodeName)
-            }
-            engineStatus == CoreEngineStatus.NATIVE_LIBBOX ->
-                getString(R.string.vpn_notification_connected, nodeName)
-            else ->
-                getString(R.string.vpn_notification_control_plane, nodeName)
-        }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_vpn_notification)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(text)
-            .setOngoing(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setContentIntent(openIntent)
-            .addAction(0, getString(R.string.vpn_notification_disconnect), disconnectIntent)
-            .build()
     }
 
     companion object {
@@ -955,10 +1008,17 @@ class HasuapVpnService : VpnService() {
                     )
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: err.javaClass.simpleName
+                LiveLogBuffer.e("VpnService", "Unable to start VPN service: $msg")
+                _lastError.value = msg
+                _connectionState.value = ConnectionState.ERROR
             }
         }
 
@@ -984,7 +1044,14 @@ class HasuapVpnService : VpnService() {
             val intent = Intent(context, HasuapVpnService::class.java).apply {
                 action = ACTION_DISCONNECT
             }
-            context.startService(intent)
+            runCatching {
+                context.startService(intent)
+            }.onFailure { err ->
+                LiveLogBuffer.w("VpnService", "stopService intent skipped: ${err.message}")
+                if (_connectionState.value != ConnectionState.CONNECTED) {
+                    _connectionState.value = ConnectionState.DISCONNECTED
+                }
+            }
         }
     }
 }

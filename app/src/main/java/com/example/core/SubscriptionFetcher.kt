@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 data class FetchedSubscription(
@@ -19,6 +21,8 @@ data class FetchedSubscription(
 )
 
 object SubscriptionFetcher {
+    private const val MAX_BODY_BYTES = 8 * 1024 * 1024
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -49,7 +53,7 @@ object SubscriptionFetcher {
                     if (!response.isSuccessful) {
                         error("HTTP ${response.code} ${response.message}")
                     }
-                    val body = response.body?.string().orEmpty()
+                    val body = readBoundedBody(response.body, MAX_BODY_BYTES)
                     val userInfo = response.header("subscription-userinfo")
                         ?: response.header("Subscription-Userinfo")
                     val rawTitle = response.header("profile-title")
@@ -106,6 +110,28 @@ object SubscriptionFetcher {
             }
         }
         return QuotaTuple(up, down, total, expire)
+    }
+
+    private fun readBoundedBody(body: ResponseBody?, maxBytes: Int): String {
+        if (body == null) return ""
+        val declared = body.contentLength()
+        if (declared > maxBytes) {
+            error("Subscription response too large ($declared bytes)")
+        }
+        val stream = body.byteStream()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                error("Subscription response exceeds ${maxBytes / (1024 * 1024)} MB limit")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray().toString(Charsets.UTF_8)
     }
 
     private data class QuotaTuple(val up: Long, val down: Long, val total: Long, val expire: Long)

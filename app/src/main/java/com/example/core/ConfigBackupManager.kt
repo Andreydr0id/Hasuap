@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -123,11 +125,16 @@ object ConfigBackupManager {
     suspend fun exportLogs(context: Context, uri: Uri, logs: List<LogEntry>): Result<Unit> =
         exportText(context, uri, LiveLogBuffer.formatAsText(logs))
 
+    private const val MAX_IMPORT_BYTES = 16 * 1024 * 1024
+    private const val MAX_ZIP_ENTRY_BYTES = 8 * 1024 * 1024
+    private const val MAX_ZIP_TOTAL_BYTES = 24 * 1024 * 1024
+
     suspend fun importFromUri(context: Context, uri: Uri): Result<ImportedBackupBundle> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Unable to read selected file")
+                val bytes = context.contentResolver.openInputStream(uri)?.use {
+                    readBoundedBytes(it, MAX_IMPORT_BYTES)
+                } ?: error("Unable to read selected file")
 
                 // Detect ZIP magic header (PK\x03\x04)
                 if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
@@ -147,25 +154,32 @@ object ConfigBackupManager {
             }
         }
 
-    private fun parseZipBackup(bytes: ByteArray): ImportedBackupBundle {
+    internal fun parseZipBackup(bytes: ByteArray): ImportedBackupBundle {
         var profilesText: String? = null
         var singBoxText: String? = null
         var subsText: String? = null
         var rulesText: String? = null
         var settingsText: String? = null
+        var totalDecompressed = 0
 
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
             var count = 0
             while (entry != null && count < 32) {
                 if (!entry.isDirectory) {
-                    val content = zis.readBytes().toString(Charsets.UTF_8)
-                    when (entry.name.substringAfterLast('/')) {
-                        "profiles.txt" -> profilesText = content
-                        "sing-box.json" -> singBoxText = content
-                        "subscriptions.json" -> subsText = content
-                        "routing_rules.json" -> rulesText = content
-                        "settings.json" -> settingsText = content
+                    val remaining = (MAX_ZIP_TOTAL_BYTES - totalDecompressed).coerceAtLeast(0)
+                    val cap = minOf(MAX_ZIP_ENTRY_BYTES, remaining)
+                    if (cap > 0) {
+                        val contentBytes = readBoundedBytes(zis, cap)
+                        totalDecompressed += contentBytes.size
+                        val content = contentBytes.toString(Charsets.UTF_8)
+                        when (entry.name.substringAfterLast('/')) {
+                            "profiles.txt" -> profilesText = content
+                            "sing-box.json" -> singBoxText = content
+                            "subscriptions.json" -> subsText = content
+                            "routing_rules.json" -> rulesText = content
+                            "settings.json" -> settingsText = content
+                        }
                     }
                 }
                 zis.closeEntry()
@@ -174,15 +188,33 @@ object ConfigBackupManager {
             }
         }
 
+        val pt = profilesText
+        val sbt = singBoxText
         val profiles = when {
-            !profilesText.isNullOrBlank() -> UriParser.parseBulk(profilesText!!)
-            !singBoxText.isNullOrBlank() -> UriParser.parseSingBoxJson(singBoxText!!)
+            !pt.isNullOrBlank() -> UriParser.parseBulk(pt)
+            !sbt.isNullOrBlank() -> UriParser.parseSingBoxJson(sbt)
             else -> emptyList()
         }
         val subs = subsText?.let { parseSubscriptionsJson(it) } ?: emptyList()
         val rules = rulesText?.let { parseRulesJson(it) } ?: emptyList()
         val settings = settingsText?.let { parseSettingsJson(it) }
         return ImportedBackupBundle(profiles, subs, rules, settings)
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                error("File exceeds maximum allowed size (${maxBytes / (1024 * 1024)} MB)")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun writeZipEntry(zip: ZipOutputStream, name: String, content: String) {

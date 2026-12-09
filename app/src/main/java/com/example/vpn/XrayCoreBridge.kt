@@ -65,11 +65,17 @@ object XrayCoreBridge {
             val p = ProcessBuilder(bin.absolutePath, "version")
                 .redirectErrorStream(true)
                 .start()
-            val firstLine = BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
-                reader.readLine().orEmpty().trim()
+            val firstLine = try {
+                BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
+                    reader.readLine().orEmpty().trim()
+                }
+            } finally {
+                runCatching { p.waitFor(1500L, TimeUnit.MILLISECONDS) }
+                runCatching { p.destroy() }
+                if (runCatching { p.isAlive }.getOrDefault(false)) {
+                    runCatching { p.destroyForcibly() }
+                }
             }
-            p.waitFor(2000L, TimeUnit.MILLISECONDS)
-            p.destroy()
             // Typical output: "Xray 26.11.9 (Xray, Penetrates Everything.) ..."
             Regex("""Xray\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)""")
                 .find(firstLine)
@@ -164,7 +170,12 @@ object XrayCoreBridge {
                     listening = true
                     break
                 }
-                Thread.sleep(60L)
+                try {
+                    Thread.sleep(60L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
             }
 
             if (!proc.isAlive) {

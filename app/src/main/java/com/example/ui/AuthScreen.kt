@@ -237,7 +237,8 @@ fun AuthScreen(
             Spacer(Modifier.height(32.dp))
 
             // Error callout
-            if (!errorMessage.isNullOrBlank()) {
+            val errMsg = errorMessage
+            if (!errMsg.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = RoundedCornerShape(16.dp),
@@ -246,7 +247,7 @@ fun AuthScreen(
                         .padding(bottom = 12.dp)
                 ) {
                     Text(
-                        text = errorMessage!!,
+                        text = errMsg,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(14.dp)

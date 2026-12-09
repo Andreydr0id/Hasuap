@@ -270,7 +270,7 @@ class HasuapVpnService : VpnService() {
                     xrayNodeCount = xrayNodeCount,
                     tunnelMode = tunnelMode,
                     mixedPort = mixedPort,
-                    forceFreshCore = modeChanged
+                    forceFreshCore = true
                 )
             }
         }
@@ -403,9 +403,10 @@ class HasuapVpnService : VpnService() {
                 return@launch
             }
 
-            // If switching between TUN and Proxy mode, tear down the old TUN fd completely first
+            // Always tear down active TUN / CommandServer cleanly before starting a fresh session
+            // to avoid in-place libbox reload panics, fd races, or bbolt cache.db corruption.
             if (forceFreshCore || (tunnelMode == TunnelMode.PROXY && tunInterface != null)) {
-                resetCoreAndPlatform(stopXray = false)
+                resetCoreAndPlatform(stopXray = true)
                 if (tunnelMode == TunnelMode.TUN && appliedRootGlobalProxy) {
                     RootSystemHelper.clearGlobalHttpProxyBlocking()
                     appliedRootGlobalProxy = false
@@ -443,7 +444,7 @@ class HasuapVpnService : VpnService() {
                 onServiceStop = { stopTunnelAsync() },
                 onServiceReload = {
                     val cfg = lastConfigJson
-                    if (cfg.isNotBlank()) {
+                    if (cfg.isNotBlank() && _connectionState.value == ConnectionState.CONNECTED) {
                         startTunnelAsync(
                             nodeName = currentNodeName,
                             configJson = cfg,
@@ -455,7 +456,8 @@ class HasuapVpnService : VpnService() {
                             xrayReadyPort = lastXrayReadyPort,
                             xrayNodeCount = lastXrayNodeCount,
                             tunnelMode = currentTunnelMode,
-                            mixedPort = currentMixedPort
+                            mixedPort = currentMixedPort,
+                            forceFreshCore = true
                         )
                     }
                 },
@@ -487,6 +489,7 @@ class HasuapVpnService : VpnService() {
                     "Primary startup failed ($primaryErr); resetting core and retrying with offline gvisor fallback"
                 )
                 resetCoreAndPlatform(stopXray = false)
+                SingBoxCoreBridge.clearCacheFiles(this@HasuapVpnService)
                 if (gen != connectGeneration.get()) return@launch
 
                 val freshPlatform = createPlatformInterface().also { platformInterface = it }
@@ -563,7 +566,7 @@ class HasuapVpnService : VpnService() {
             val now = System.currentTimeMillis()
             val pending = specs.filter { (tag, _) ->
                 val f = File(cacheDir, "$tag.srs")
-                !f.exists() || f.length() <= 64L || (now - f.lastModified()) > maxAgeMs
+                !SingBoxConfigCompiler.isValidRuleSetFile(f) || (now - f.lastModified()) > maxAgeMs
             }
             if (pending.isEmpty()) return@launch
 
@@ -574,7 +577,7 @@ class HasuapVpnService : VpnService() {
                 val tmp = File(cacheDir, "$tag.srs.tmp")
                 val ok = downloadRuleSetFile(url, tmp, useLocalProxy) ||
                     (useLocalProxy && downloadRuleSetFile(url, tmp, useLocalProxy = false))
-                if (ok && tmp.length() > 64L) {
+                if (ok && SingBoxConfigCompiler.isValidRuleSetFile(tmp)) {
                     runCatching {
                         if (target.exists()) target.delete()
                         tmp.renameTo(target)
@@ -621,7 +624,7 @@ class HasuapVpnService : VpnService() {
                         }
                     }
                 }
-                dest.length() > 64L
+                SingBoxConfigCompiler.isValidRuleSetFile(dest)
             } finally {
                 conn.disconnect()
             }
@@ -649,12 +652,13 @@ class HasuapVpnService : VpnService() {
     }
 
     private fun stopTunnelAsync() {
-        connectGeneration.incrementAndGet()
+        val stopGen = connectGeneration.incrementAndGet()
         val previousJob = tunnelJob
         ruleSetSyncJob?.cancel()
         ruleSetSyncJob = null
         tunnelJob = serviceScope.launch {
             previousJob?.cancel()
+            runCatching { previousJob?.join() }
             statsJob?.cancel()
             statsJob = null
             releaseWakeLock()
@@ -663,6 +667,7 @@ class HasuapVpnService : VpnService() {
                 appliedRootGlobalProxy = false
             }
             resetCoreAndPlatform()
+            if (stopGen != connectGeneration.get()) return@launch
             _connectionState.value = ConnectionState.DISCONNECTED
             _traffic.value = TrafficSnapshot()
             LiveLogBuffer.i("VpnService", "Tunnel disconnected")
@@ -746,12 +751,17 @@ class HasuapVpnService : VpnService() {
         statsJob?.cancel()
         tunnelJob?.cancel()
         releaseWakeLock()
-        if (appliedRootGlobalProxy) {
-            appliedRootGlobalProxy = false
-            Thread({ RootSystemHelper.clearGlobalHttpProxyBlocking() }, "hasuap-proxy-cleanup")
-                .apply { isDaemon = true; start() }
+        val cleanupThread = Thread({
+            if (appliedRootGlobalProxy) {
+                appliedRootGlobalProxy = false
+                runCatching { RootSystemHelper.clearGlobalHttpProxyBlocking() }
+            }
+            runCatching { resetCoreAndPlatform() }
+        }, "hasuap-service-destroy").apply {
+            isDaemon = true
+            start()
         }
-        resetCoreAndPlatform()
+        runCatching { cleanupThread.join(800L) }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -918,10 +928,29 @@ class HasuapVpnService : VpnService() {
             }
         }
 
+        private val configFileLock = Any()
+
+        private fun writeConfigAtomically(file: File, content: String): String? =
+            synchronized(configFileLock) {
+                runCatching {
+                    file.parentFile?.mkdirs()
+                    val tmp = File(file.parentFile, "${file.name}.tmp")
+                    tmp.writeText(content, Charsets.UTF_8)
+                    if (file.exists()) file.delete()
+                    if (!tmp.renameTo(file)) {
+                        file.writeText(content, Charsets.UTF_8)
+                        tmp.delete()
+                    }
+                    file.absolutePath
+                }.getOrNull()
+            }
+
         private fun readConfigFromIntent(intent: Intent, pathExtra: String, inlineExtra: String): String {
             val path = intent.getStringExtra(pathExtra)
             if (!path.isNullOrBlank()) {
-                val content = runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
+                val content = synchronized(configFileLock) {
+                    runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
+                }
                 if (!content.isNullOrBlank()) return content
             }
             return intent.getStringExtra(inlineExtra).orEmpty()
@@ -945,25 +974,15 @@ class HasuapVpnService : VpnService() {
             val configDir = File(context.applicationContext.filesDir, "sing-box").apply { mkdirs() }
             val activeFile = File(configDir, "active_config.json")
             val fallbackFile = File(configDir, "fallback_config.json")
-            val activePath = runCatching {
-                activeFile.writeText(configJson, Charsets.UTF_8)
-                activeFile.absolutePath
-            }.getOrNull()
+            val activePath = writeConfigAtomically(activeFile, configJson)
             val fallbackPath = if (fallbackConfigJson.isNotBlank()) {
-                runCatching {
-                    fallbackFile.writeText(fallbackConfigJson, Charsets.UTF_8)
-                    fallbackFile.absolutePath
-                }.getOrNull()
+                writeConfigAtomically(fallbackFile, fallbackConfigJson)
             } else {
                 null
             }
             val xrayPath = if (xrayConfigJson.isNotBlank()) {
-                runCatching {
-                    val xrayDir = File(context.applicationContext.filesDir, "xray").apply { mkdirs() }
-                    val f = File(xrayDir, "pending_xray_config.json")
-                    f.writeText(xrayConfigJson, Charsets.UTF_8)
-                    f.absolutePath
-                }.getOrNull()
+                val xrayDir = File(context.applicationContext.filesDir, "xray").apply { mkdirs() }
+                writeConfigAtomically(File(xrayDir, "pending_xray_config.json"), xrayConfigJson)
             } else {
                 null
             }

@@ -29,6 +29,7 @@ import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.model.WarpConfig
 import com.example.model.WarpMode
+import com.example.vpn.SingBoxCoreBridge
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -603,5 +604,73 @@ class HasuapCoreTest {
         }
         val threw = runCatching { ConfigBackupManager.parseZipBackup(bombZip) }.isFailure
         assertTrue(threw)
+    }
+
+    @Test
+    fun `SingBoxConfigCompiler disables cache_file on fallback and purges invalid srs files`() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val node = VpnProfile(
+            id = "p1",
+            name = "Test",
+            protocol = ProtocolType.TROJAN.key,
+            address = "de.example.com",
+            port = 443,
+            uuid = "pass"
+        )
+        val noCache = SingBoxConfigCompiler.compile(
+            profiles = listOf(node),
+            selectedProfileId = "p1",
+            settings = TunnelSettings(),
+            rules = emptyList(),
+            enableCacheFile = false
+        )
+        val exp = JSONObject(noCache.json).getJSONObject("experimental")
+        assertFalse(exp.getJSONObject("cache_file").getBoolean("enabled"))
+
+        val rsDir = SingBoxConfigCompiler.ruleSetCacheDir(ctx)
+        rsDir.listFiles()?.forEach { it.delete() }
+
+        val validSrs = File(rsDir, "geosite-ru.srs")
+        validSrs.writeBytes(byteArrayOf(0x53, 0x52, 0x53, 0x02) + ByteArray(80) { 1 })
+        val htmlPoison = File(rsDir, "geosite-ads.srs")
+        htmlPoison.writeText("<html><body>502 Bad Gateway Error Page Exceeding 64 Bytes Limit For Test</body></html>")
+
+        val found = SingBoxConfigCompiler.findCachedRuleSets(ctx)
+        assertTrue(found.containsKey("geosite-ru"))
+        assertFalse(found.containsKey("geosite-ads"))
+        assertFalse(htmlPoison.exists())
+
+        SingBoxConfigCompiler.clearCachedRuleSets(ctx)
+    }
+
+    @Test
+    fun `SingBoxCoreBridge recovers dirty cache db when active marker survived unclean exit`() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val workDir = File(ctx.filesDir, "sing-box").apply { mkdirs() }
+        val marker = File(workDir, ".core_active")
+        val cacheDb = File(workDir, "cache.db")
+        val cacheShm = File(workDir, "cache.db-shm")
+        val activeCfg = File(workDir, "active_config.json")
+
+        cacheDb.writeText("corrupt-bbolt-bytes")
+        cacheShm.writeText("corrupt-shm")
+        activeCfg.writeText("{}")
+        marker.writeText("1")
+
+        // Dirty session marker present -> automatically purges cache.db* and keeps active_config.json
+        assertTrue(SingBoxCoreBridge.recoverFromDirtyStateIfNeeded(ctx))
+        assertFalse(marker.exists())
+        assertFalse(cacheDb.exists())
+        assertFalse(cacheShm.exists())
+        assertTrue(activeCfg.exists())
+
+        // Clean state -> no-op
+        cacheDb.writeText("healthy-bbolt-bytes")
+        assertFalse(SingBoxCoreBridge.recoverFromDirtyStateIfNeeded(ctx))
+        assertTrue(cacheDb.exists())
+
+        SingBoxCoreBridge.clearRuntimeCache(ctx)
+        assertFalse(cacheDb.exists())
+        activeCfg.delete()
     }
 }

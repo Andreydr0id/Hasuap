@@ -156,7 +156,7 @@ object ServiceServerMatcher {
         onUpdate: (ServerServiceMatchResult) -> Unit
     ) = withContext(Dispatchers.IO) {
         if (profiles.isEmpty()) return@withContext
-        val ordered = orderCandidates(profiles, activeProfileId)
+        val ordered = orderCandidates(profiles, activeProfileId).distinctBy { it.id }
         val xrayAvailable = XrayCoreBridge.isAvailable(context)
 
         val xrayNodes = mutableListOf<VpnProfile>()
@@ -388,24 +388,34 @@ object ServiceServerMatcher {
         var platform: HeadlessProbePlatformInterface? = null
 
         return try {
-            SingBoxCoreBridge.ensureSetup(context)
-            Libbox.checkConfig(compiled.json)
-
-            val handler = object : CommandServerHandler {
-                override fun getSystemProxyStatus(): SystemProxyStatus =
-                    SystemProxyStatus().apply { available = false; enabled = false }
-                override fun serviceReload() = Unit
-                override fun serviceStop() = Unit
-                override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
-                override fun writeDebugMessage(message: String) = Unit
-            }
             val pi = HeadlessProbePlatformInterface(context.applicationContext)
             platform = pi
 
-            val cmdServer = Libbox.newCommandServer(handler, pi)
-            server = cmdServer
-            cmdServer.startWithTemporaryPort()
-            cmdServer.startOrReloadService(compiled.json, OverrideOptions())
+            SingBoxCoreBridge.withNativeLock {
+                SingBoxCoreBridge.ensureSetup(context)
+                Libbox.checkConfig(compiled.json)
+
+                val handler = object : CommandServerHandler {
+                    override fun getSystemProxyStatus(): SystemProxyStatus =
+                        SystemProxyStatus().apply { available = false; enabled = false }
+                    override fun serviceReload() = Unit
+                    override fun serviceStop() = Unit
+                    override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
+                    override fun writeDebugMessage(message: String) = Unit
+                }
+
+                val cmdServer = Libbox.newCommandServer(handler, pi)
+                server = cmdServer
+                try {
+                    cmdServer.startWithTemporaryPort()
+                    cmdServer.startOrReloadService(compiled.json, OverrideOptions())
+                } catch (t: Throwable) {
+                    server = null
+                    runCatching { cmdServer.closeService() }
+                    runCatching { cmdServer.close() }
+                    throw t
+                }
+            }
 
             val firstPort = compiled.ports.first()
             val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
@@ -436,8 +446,10 @@ object ServiceServerMatcher {
             false
         } finally {
             withContext(NonCancellable) {
-                runCatching { server?.closeService() }
-                runCatching { server?.close() }
+                SingBoxCoreBridge.withNativeLock {
+                    runCatching { server?.closeService() }
+                    runCatching { server?.close() }
+                }
                 runCatching { platform?.shutdown() }
             }
         }

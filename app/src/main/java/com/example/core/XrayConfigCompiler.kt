@@ -89,6 +89,7 @@ object XrayConfigCompiler {
         } else {
             profiles
                 .filter { it.id.isNotBlank() && shouldUseXray(it, preference) }
+                .distinctBy { it.id }
                 .sortedWith(
                     compareBy<VpnProfile> { p ->
                         when {
@@ -203,7 +204,7 @@ object XrayConfigCompiler {
                 it.address.isNotBlank() &&
                 it.port in 1..65535 &&
                 isXraySupportedProtocol(it)
-        }
+        }.distinctBy { it.id }
         if (candidates.isEmpty()) return null
 
         val ports = allocateLoopbackPorts(candidates.size)

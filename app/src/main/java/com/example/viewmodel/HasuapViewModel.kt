@@ -54,6 +54,7 @@ import com.example.model.WarpMode
 import com.example.vpn.HasuapVpnService
 import com.example.vpn.RootProbeStatus
 import com.example.vpn.RootSystemHelper
+import com.example.vpn.SingBoxCoreBridge
 import com.example.vpn.XrayCoreBridge
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -166,6 +167,7 @@ class HasuapViewModel(
     private val _servicePickerState = MutableStateFlow(ServicePickerUiState())
     val servicePickerState: StateFlow<ServicePickerUiState> = _servicePickerState.asStateFlow()
     private var servicePickerJob: Job? = null
+    private var tunnelLaunchJob: Job? = null
 
     private val _isRefreshingSubs = MutableStateFlow(false)
     val isRefreshingSubs: StateFlow<Boolean> = _isRefreshingSubs.asStateFlow()
@@ -444,7 +446,13 @@ class HasuapViewModel(
         overrideStealth: StealthKeepAliveConfig? = null,
         skipAutoProbe: Boolean = false
     ) {
-        safeLaunch {
+        val previousLaunch = tunnelLaunchJob
+        previousLaunch?.cancel()
+        tunnelLaunchJob = safeLaunch {
+            runCatching { previousLaunch?.join() }
+            // Ensure any active service probe (libbox/xray subprocesses) is fully torn down
+            // before launching or reloading the VPN core.
+            stopAndAwaitServicePicker()
             var startedService = false
             try {
                 var cfg = overrideSettings ?: settings.value
@@ -570,7 +578,8 @@ class HasuapViewModel(
                     mixedListenAddress = "127.0.0.1",
                     mixedPort = stealth.sanitizedPort,
                     overrideTunStack = if (includeTun) "gvisor" else null,
-                    xraySocksPortsByProfileId = xrayPorts
+                    xraySocksPortsByProfileId = xrayPorts,
+                    enableCacheFile = false
                 )
                 compiled.warnings.forEach { LiveLogBuffer.w("Compiler", it) }
 
@@ -1019,6 +1028,29 @@ class HasuapViewModel(
         }
     }
 
+    private suspend fun stopAndAwaitServicePicker() {
+        val activeJob = servicePickerJob
+        servicePickerJob = null
+        if (activeJob != null) {
+            activeJob.cancel()
+            runCatching { activeJob.join() }
+        }
+        _servicePickerState.update { state ->
+            state.copy(
+                isScanning = false,
+                results = ServiceServerMatcher.sortResults(
+                    state.results.map { item ->
+                        if (item.status == ServerMatchStatus.CHECKING) {
+                            item.copy(status = ServerMatchStatus.PENDING)
+                        } else {
+                            item
+                        }
+                    }
+                )
+            )
+        }
+    }
+
     fun stopServiceServerMatch() {
         servicePickerJob?.cancel()
         servicePickerJob = null
@@ -1138,9 +1170,9 @@ class HasuapViewModel(
         onRequestVpnPermission: (Intent) -> Unit
     ) {
         val targetName = _servicePickerState.value.activeTarget.name
-        stopServiceServerMatch()
         _servicePickerState.update { it.copy(isOpen = false) }
         safeLaunch {
+            stopAndAwaitServicePicker()
             prefsRepo.setSelectedProfileId(profile.id)
             val cfg = settings.value
             val wasPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
@@ -1863,9 +1895,13 @@ class HasuapViewModel(
 
     fun clearAllData() {
         safeLaunch {
-            if (connectionState.value == ConnectionState.CONNECTED) {
+            if (connectionState.value == ConnectionState.CONNECTED ||
+                connectionState.value == ConnectionState.CONNECTING
+            ) {
                 HasuapVpnService.stop(appContext)
             }
+            stopAndAwaitServicePicker()
+            SingBoxCoreBridge.clearRuntimeCache(appContext)
             repository.clearAllUserData()
                 .onSuccess {
                     prefsRepo.setSelectedProfileId(null)
@@ -1881,6 +1917,7 @@ class HasuapViewModel(
     fun clearLogs() = LiveLogBuffer.clear()
 
     override fun onCleared() {
+        tunnelLaunchJob?.cancel()
         servicePickerJob?.cancel()
         serviceCheckJob?.cancel()
         activePingJob?.cancel()

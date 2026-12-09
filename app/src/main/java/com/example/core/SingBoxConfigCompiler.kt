@@ -63,7 +63,8 @@ object SingBoxConfigCompiler {
         mixedListenAddress: String = "127.0.0.1",
         mixedPort: Int = LOCAL_MIXED_PORT,
         overrideTunStack: String? = null,
-        xraySocksPortsByProfileId: Map<String, Int> = emptyMap()
+        xraySocksPortsByProfileId: Map<String, Int> = emptyMap(),
+        enableCacheFile: Boolean = true
     ): CompiledSingBoxResult {
         val warnings = mutableListOf<String>()
         val root = JSONObject()
@@ -287,11 +288,13 @@ object SingBoxConfigCompiler {
         )
         root.put("route", routeObj)
 
-        // 7. Experimental (cache_file inside Libbox workingPath; no fixed clash_api port bind conflicts)
+        // 7. Experimental (cache_file inside Libbox workingPath; disabled on safe fallback configs)
         root.put("experimental", JSONObject().apply {
             put("cache_file", JSONObject().apply {
-                put("enabled", true)
-                put("store_fakeip", effectiveFakeIp)
+                put("enabled", enableCacheFile)
+                if (enableCacheFile) {
+                    put("store_fakeip", effectiveFakeIp)
+                }
             })
         })
 
@@ -327,7 +330,9 @@ object SingBoxConfigCompiler {
     ): CompiledSingBoxProbeBatch? {
         val validProfiles = mutableListOf<VpnProfile>()
         val skippedIds = mutableListOf<String>()
+        val seenIds = mutableSetOf<String>()
         profiles.forEach { p ->
+            if (p.id.isNotBlank() && !seenIds.add(p.id)) return@forEach
             val isWg = p.protocolEnum == ProtocolType.WIREGUARD || p.protocolEnum == ProtocolType.WARP
             val ok = p.id.isNotBlank() &&
                 p.address.isNotBlank() &&
@@ -1077,12 +1082,35 @@ object SingBoxConfigCompiler {
     fun ruleSetCacheDir(context: Context): File =
         File(File(context.applicationContext.filesDir, "sing-box"), "rulesets").apply { mkdirs() }
 
+    fun isValidRuleSetFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() <= 64L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val header = ByteArray(3)
+                var read = 0
+                while (read < 3) {
+                    val n = input.read(header, read, 3 - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                read == 3 &&
+                    header[0] == 0x53.toByte() && // 'S'
+                    header[1] == 0x52.toByte() && // 'R'
+                    header[2] == 0x53.toByte()    // 'S'
+            }
+        }.getOrDefault(false)
+    }
+
     fun findCachedRuleSets(context: Context): Map<String, String> {
         val dir = ruleSetCacheDir(context)
         val out = mutableMapOf<String, String>()
         dir.listFiles()?.forEach { f ->
-            if (f.isFile && f.name.endsWith(".srs") && f.length() > 64L) {
-                out[f.name.removeSuffix(".srs")] = f.absolutePath
+            if (f.isFile && f.name.endsWith(".srs")) {
+                if (isValidRuleSetFile(f)) {
+                    out[f.name.removeSuffix(".srs")] = f.absolutePath
+                } else {
+                    runCatching { f.delete() }
+                }
             }
         }
         return out

@@ -2,6 +2,7 @@ package com.example.vpn
 
 import android.content.Context
 import com.example.core.LiveLogBuffer
+import com.example.core.SingBoxConfigCompiler
 import com.example.model.CoreEngineStatus
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
@@ -16,23 +17,37 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Exclave-style bridge to native sing-box `libbox` (`io.nekohasekai.libbox.*`).
- * Manages one-time global `Libbox.setup()`, config validation, and `CommandServer` lifecycle.
+ * Manages one-time global `Libbox.setup()`, config validation, dirty `cache.db` recovery,
+ * and serialized `CommandServer` lifecycles.
  *
- * Importantly, if `CommandServer.startOrReloadService()` fails mid-startup (for example due to
- * a rule-set or TUN error), libbox leaves its internal service handle in an invalid state where
- * subsequent `startOrReloadService()` or `closeService()` calls immediately return `os.ErrInvalid`
- * ("invalid argument"). This bridge always tears down and discards `commandServer` on failure so
- * retries start from a completely clean server instance.
+ * Importantly:
+ * 1) If `CommandServer.startOrReloadService()` fails mid-startup, libbox leaves its internal
+ *    service handle in an invalid state where subsequent calls fail with `os.ErrInvalid`.
+ * 2) If a native panic or unclean shutdown happens while `cache.db` (BoltDB) is open, leaving
+ *    corrupted `cache.db` on disk causes every subsequent server connection to crash until app data
+ *    is wiped. An active-session marker (`.core_active`) lets us detect unclean exits automatically
+ *    and purge stale `cache.db*` files before restarting the core.
  */
 object SingBoxCoreBridge {
+
+    private const val ACTIVE_MARKER_NAME = ".core_active"
 
     private val lock = Any()
     private val initialized = AtomicBoolean(false)
     private var commandServer: CommandServer? = null
+    private var lastAppContext: Context? = null
     private var cachedVersion: String? = null
     private var stderrFile: File? = null
     @Volatile
     private var desiredMemoryLimit: Boolean = true
+
+    fun <T> withNativeLock(block: () -> T): T = synchronized(lock) { block() }
+
+    private fun workDir(context: Context): File =
+        File(context.applicationContext.filesDir, "sing-box").apply { mkdirs() }
+
+    private fun activeMarkerFile(context: Context): File =
+        File(workDir(context), ACTIVE_MARKER_NAME)
 
     fun detectStatus(): CoreEngineStatus {
         return try {
@@ -53,13 +68,20 @@ object SingBoxCoreBridge {
     }
 
     fun ensureSetup(context: Context) {
+        val appCtx = context.applicationContext
+        lastAppContext = appCtx
         if (initialized.get()) return
         synchronized(lock) {
             if (initialized.get()) return
-            val appCtx = context.applicationContext
             val baseDir = appCtx.filesDir.apply { mkdirs() }
-            val workDir = File(baseDir, "sing-box").apply { mkdirs() }
+            val work = File(baseDir, "sing-box").apply { mkdirs() }
             val tempDir = File(appCtx.cacheDir, "sing-box").apply { mkdirs() }
+
+            // Recover from any previous native crash before initializing libbox
+            if (commandServer == null) {
+                recoverFromDirtyStateLocked(appCtx)
+            }
+
             val stderr = File(tempDir, "stderr.log")
             if (stderr.exists() && stderr.length() > 256L * 1024L) {
                 runCatching { stderr.writeText("") }
@@ -68,7 +90,7 @@ object SingBoxCoreBridge {
 
             val options = SetupOptions().apply {
                 basePath = baseDir.absolutePath
-                workingPath = workDir.absolutePath
+                workingPath = work.absolutePath
                 tempPath = tempDir.absolutePath
                 fixAndroidStack = true
                 logMaxLines = 500L
@@ -80,7 +102,57 @@ object SingBoxCoreBridge {
                 Libbox.redirectStderr(stderr.absolutePath)
             }
             initialized.set(true)
-            LiveLogBuffer.i("SingBoxCore", "Initialized libbox ${coreVersion() ?: "unknown"} (work=${workDir.name}, memLimit=$desiredMemoryLimit)")
+            LiveLogBuffer.i("SingBoxCore", "Initialized libbox ${coreVersion() ?: "unknown"} (work=${work.name}, memLimit=$desiredMemoryLimit)")
+        }
+    }
+
+    fun recoverFromDirtyStateIfNeeded(context: Context): Boolean = synchronized(lock) {
+        if (commandServer != null) return@synchronized false
+        recoverFromDirtyStateLocked(context.applicationContext)
+    }
+
+    private fun recoverFromDirtyStateLocked(appCtx: Context): Boolean {
+        val marker = activeMarkerFile(appCtx)
+        val wasDirty = marker.exists()
+        if (wasDirty) {
+            LiveLogBuffer.w("SingBoxCore", "Previous sing-box session exited uncleanly; resetting cache.db")
+            clearCacheFilesLocked(appCtx)
+            runCatching { marker.delete() }
+        }
+        return wasDirty
+    }
+
+    fun clearCacheFiles(context: Context) {
+        synchronized(lock) {
+            if (commandServer == null) {
+                clearCacheFilesLocked(context.applicationContext)
+            }
+        }
+    }
+
+    fun clearRuntimeCache(context: Context) {
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            commandServer?.let { existing ->
+                destroyServerLocked(existing, quiet = true)
+            }
+            clearCacheFilesLocked(appCtx)
+            runCatching { activeMarkerFile(appCtx).delete() }
+            SingBoxConfigCompiler.clearCachedRuleSets(appCtx)
+        }
+    }
+
+    private fun clearCacheFilesLocked(appCtx: Context) {
+        val work = workDir(appCtx)
+        runCatching {
+            work.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.startsWith("cache.db")) {
+                    file.delete()
+                }
+            }
+        }
+        runCatching {
+            File(appCtx.filesDir, "command.sock").takeIf { it.exists() }?.delete()
         }
     }
 
@@ -106,8 +178,9 @@ object SingBoxCoreBridge {
         onServiceReload: () -> Unit,
         forceFresh: Boolean = false
     ): Result<Unit> = runCatching {
+        val appCtx = context.applicationContext
         synchronized(lock) {
-            ensureSetup(context)
+            ensureSetup(appCtx)
 
             // Validate config before touching active tunnel so syntax/schema issues fail fast
             Libbox.checkConfig(configJson)
@@ -115,6 +188,14 @@ object SingBoxCoreBridge {
             if (forceFresh) {
                 commandServer?.let { existing ->
                     destroyServerLocked(existing, quiet = true)
+                    runCatching { activeMarkerFile(appCtx).delete() }
+                }
+            }
+
+            if (commandServer == null) {
+                recoverFromDirtyStateLocked(appCtx)
+                runCatching {
+                    File(appCtx.filesDir, "command.sock").takeIf { it.exists() }?.delete()
                 }
             }
 
@@ -173,13 +254,17 @@ object SingBoxCoreBridge {
                 "SingBoxCore",
                 "Starting sing-box ${coreVersion() ?: ""} (config=${configJson.length}B${if (forceFresh) ", fresh" else ""})"
             )
+            // Mark session active so any uncatchable native crash triggers cache.db cleanup next launch
+            runCatching { activeMarkerFile(appCtx).writeText("1", Charsets.UTF_8) }
             try {
                 // Always pass a non-null OverrideOptions to avoid gomobile nil dereference
                 server.startOrReloadService(configJson, OverrideOptions())
             } catch (t: Throwable) {
-                // Discard the failed CommandServer immediately so a retry never hits `invalid argument`
-                // from libbox closing a half-initialized internal service handle.
+                // Discard the failed CommandServer and any partially-written cache.db immediately so
+                // retries start cleanly without `invalid argument` or corrupted bbolt state.
                 destroyServerLocked(server, quiet = true)
+                clearCacheFilesLocked(appCtx)
+                runCatching { activeMarkerFile(appCtx).delete() }
                 logRecentStderrIfAny()
                 throw t
             }
@@ -194,9 +279,14 @@ object SingBoxCoreBridge {
 
     fun stopCore() {
         synchronized(lock) {
-            val server = commandServer ?: return
-            destroyServerLocked(server, quiet = false)
-            LiveLogBuffer.i("SingBoxCore", "Native sing-box core stopped")
+            val server = commandServer
+            if (server != null) {
+                destroyServerLocked(server, quiet = false)
+                LiveLogBuffer.i("SingBoxCore", "Native sing-box core stopped")
+            }
+            lastAppContext?.let { appCtx ->
+                runCatching { activeMarkerFile(appCtx).delete() }
+            }
         }
     }
 

@@ -62,6 +62,9 @@ class AndroidPlatformInterface(
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
+    private var monitorClosed: Boolean = true
+
+    @Volatile
     private var cachedSystemCerts: List<String>? = null
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
@@ -230,6 +233,7 @@ class AndroidPlatformInterface(
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         closeDefaultInterfaceMonitor(listener)
+        monitorClosed = false
 
         // Emit current non-VPN network synchronously so sing-box knows the interface immediately
         findBestPhysicalNetwork()?.let { net ->
@@ -243,20 +247,21 @@ class AndroidPlatformInterface(
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                publishNetworkUpdate(network, listener)
+                if (!monitorClosed) publishNetworkUpdate(network, listener)
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                publishNetworkUpdate(network, listener, linkProperties)
+                if (!monitorClosed) publishNetworkUpdate(network, listener, linkProperties)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                if (!monitorClosed && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
                     publishNetworkUpdate(network, listener, caps = caps)
                 }
             }
 
             override fun onLost(network: Network) {
+                if (monitorClosed) return
                 if (underlyingNetwork.get() == network) {
                     val replacement = findBestPhysicalNetwork(exclude = network)
                     if (replacement != null) {
@@ -264,7 +269,9 @@ class AndroidPlatformInterface(
                     } else {
                         underlyingNetwork.set(null)
                         runCatching { vpnService.setUnderlyingNetworks(null) }
-                        runCatching { listener.updateDefaultInterface("", -1, false, false) }
+                        if (!monitorClosed) {
+                            runCatching { listener.updateDefaultInterface("", -1, false, false) }
+                        }
                     }
                 }
             }
@@ -279,6 +286,7 @@ class AndroidPlatformInterface(
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+        monitorClosed = true
         val cb = defaultNetworkCallback
         defaultNetworkCallback = null
         if (cb != null) {
@@ -515,8 +523,10 @@ class AndroidPlatformInterface(
         linkProperties: LinkProperties? = null,
         caps: NetworkCapabilities? = null
     ) {
+        if (monitorClosed) return
         val cm = connectivityManager ?: return
         runCatching {
+            if (monitorClosed) return
             val resolvedCaps = caps ?: cm.getNetworkCapabilities(network)
             if (resolvedCaps != null && !resolvedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
                 return
@@ -531,7 +541,9 @@ class AndroidPlatformInterface(
 
             val changed = underlyingNetwork.getAndSet(network) != network
             runCatching { vpnService.setUnderlyingNetworks(arrayOf(network)) }
-            listener.updateDefaultInterface(ifaceName, ifaceIndex, isExpensive, false)
+            if (!monitorClosed) {
+                listener.updateDefaultInterface(ifaceName, ifaceIndex, isExpensive, false)
+            }
             if (changed) {
                 LiveLogBuffer.d("Platform", "Underlying network -> $ifaceName (idx=$ifaceIndex, metered=$isExpensive)")
             }

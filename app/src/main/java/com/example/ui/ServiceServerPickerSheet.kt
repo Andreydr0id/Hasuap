@@ -60,7 +60,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,7 +115,20 @@ fun ServiceServerPickerSheet(
     val semantic = LocalSemanticColors.current
     val haptic = LocalHapticFeedback.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isApplying by remember(state.isOpen) { mutableStateOf(false) }
+
+    val applyWithCleanDismiss: (VpnProfile) -> Unit = { profile ->
+        if (!isApplying) {
+            isApplying = true
+            keyboard?.hide()
+            scope.launch {
+                runCatching { sheetState.hide() }
+                onApplyServer(profile)
+            }
+        }
+    }
 
     val isCustomSelected = state.selectedTargetId == ServiceReachabilityChecker.CUSTOM_TARGET_ID
     val favoriteCount = remember(profiles) { profiles.count { it.favorite } }
@@ -569,8 +586,9 @@ fun ServiceServerPickerSheet(
                                     Button(
                                         onClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onApplyServer(winner.profile)
+                                            applyWithCleanDismiss(winner.profile)
                                         },
+                                        enabled = !isApplying,
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                         colors = ButtonDefaults.buttonColors(
@@ -652,7 +670,7 @@ fun ServiceServerPickerSheet(
                         results = state.results,
                         activeProfileId = activeProfileId,
                         isConnected = isConnected,
-                        onApplyServer = onApplyServer,
+                        onApplyServer = applyWithCleanDismiss,
                         modifier = Modifier.heightIn(max = 260.dp)
                     )
                 }
@@ -661,7 +679,7 @@ fun ServiceServerPickerSheet(
                         results = state.results,
                         activeProfileId = activeProfileId,
                         isConnected = isConnected,
-                        onApplyServer = onApplyServer,
+                        onApplyServer = applyWithCleanDismiss,
                         modifier = Modifier.heightIn(max = 340.dp)
                     )
                 }
@@ -688,7 +706,7 @@ private fun ServerMatchResultsList(
     ) {
         itemsIndexed(
             items = results,
-            key = { idx, item -> item.profile.id.ifBlank { "row_$idx" } }
+            key = { idx, item -> item.profile.id.takeIf { it.isNotBlank() }?.let { "${it}_$idx" } ?: "row_$idx" }
         ) { index, item ->
             val rank = if (item.status == ServerMatchStatus.AVAILABLE) index + 1 else null
             ServerMatchRow(

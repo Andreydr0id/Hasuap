@@ -2,6 +2,8 @@ package com.example.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -20,7 +22,9 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 
@@ -415,47 +419,65 @@ object ServiceReachabilityChecker {
 
     private val VERIFIED_TLS_REACHABLE_4XX = setOf(400, 401, 403, 404, 405, 429)
 
+    private val cancelDisconnectExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "hasuap-probe-cancel").apply { isDaemon = true }
+    }
+
     suspend fun checkSingle(
         target: ServiceTarget,
         useTunnelProxy: Boolean,
         proxyPort: Int = SingBoxConfigCompiler.LOCAL_MIXED_PORT,
         timeoutMs: Int = TIMEOUT_MS
     ): ServiceCheckResult = withContext(Dispatchers.IO) {
-        val proxy = if (useTunnelProxy) {
-            Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
-        } else {
-            Proxy.NO_PROXY
-        }
-        val primary = probeUrl(target, target.url, proxy, useTunnelProxy, timeoutMs)
-        if (primary.status == ServiceCheckStatus.AVAILABLE ||
-            primary.status == ServiceCheckStatus.GEO_BLOCKED ||
-            target.fallbackUrls.isEmpty()
-        ) {
-            return@withContext primary
-        }
-
-        // On primary timeout, cap retries to a single fast alternate host so blocked targets stay responsive.
-        val fallbacksToTry = if (primary.failReason == ServiceFailReason.TIMEOUT) {
-            target.fallbackUrls.take(1)
-        } else {
-            target.fallbackUrls
-        }
-        val fallbackTimeoutMs = if (primary.failReason == ServiceFailReason.TIMEOUT) {
-            minOf(timeoutMs, 3000)
-        } else {
-            minOf(timeoutMs, 3500)
-        }
-
-        for (fallbackUrl in fallbacksToTry) {
-            currentCoroutineContext().ensureActive()
-            val res = probeUrl(target, fallbackUrl, proxy, useTunnelProxy, fallbackTimeoutMs)
-            if (res.status == ServiceCheckStatus.AVAILABLE ||
-                res.status == ServiceCheckStatus.GEO_BLOCKED
-            ) {
-                return@withContext res
+        val activeConn = AtomicReference<HttpURLConnection?>(null)
+        val cancelHandle: DisposableHandle? = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                val c = activeConn.getAndSet(null)
+                if (c != null) {
+                    runCatching { cancelDisconnectExecutor.execute { runCatching { c.disconnect() } } }
+                }
             }
         }
-        primary
+        try {
+            val proxy = if (useTunnelProxy) {
+                Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
+            } else {
+                Proxy.NO_PROXY
+            }
+            val primary = probeUrl(target, target.url, proxy, useTunnelProxy, timeoutMs, activeConn)
+            if (primary.status == ServiceCheckStatus.AVAILABLE ||
+                primary.status == ServiceCheckStatus.GEO_BLOCKED ||
+                target.fallbackUrls.isEmpty()
+            ) {
+                return@withContext primary
+            }
+
+            // On primary timeout, cap retries to a single fast alternate host so blocked targets stay responsive.
+            val fallbacksToTry = if (primary.failReason == ServiceFailReason.TIMEOUT) {
+                target.fallbackUrls.take(1)
+            } else {
+                target.fallbackUrls
+            }
+            val fallbackTimeoutMs = if (primary.failReason == ServiceFailReason.TIMEOUT) {
+                minOf(timeoutMs, 3000)
+            } else {
+                minOf(timeoutMs, 3500)
+            }
+
+            for (fallbackUrl in fallbacksToTry) {
+                currentCoroutineContext().ensureActive()
+                val res = probeUrl(target, fallbackUrl, proxy, useTunnelProxy, fallbackTimeoutMs, activeConn)
+                if (res.status == ServiceCheckStatus.AVAILABLE ||
+                    res.status == ServiceCheckStatus.GEO_BLOCKED
+                ) {
+                    return@withContext res
+                }
+            }
+            primary
+        } finally {
+            cancelHandle?.dispose()
+            activeConn.set(null)
+        }
     }
 
     private fun probeUrl(
@@ -463,7 +485,8 @@ object ServiceReachabilityChecker {
         url: String,
         proxy: Proxy,
         useTunnelProxy: Boolean,
-        timeoutMs: Int
+        timeoutMs: Int,
+        activeConn: AtomicReference<HttpURLConnection?>? = null
     ): ServiceCheckResult {
         val followRedirects = target.rule == ProbeRule.GEMINI
         val maxRedirects = if (followRedirects) GEMINI_MAX_REDIRECTS else 0
@@ -501,6 +524,7 @@ object ServiceReachabilityChecker {
                             setRequestProperty("Cookie", GOOGLE_CONSENT_COOKIE)
                         }
                     }
+                    activeConn?.set(conn)
 
                     val code = conn.responseCode
                     val location = conn.getHeaderField("Location").orEmpty()
@@ -568,6 +592,7 @@ object ServiceReachabilityChecker {
                         viaTunnel = useTunnelProxy
                     )
                 } finally {
+                    activeConn?.compareAndSet(conn, null)
                     runCatching { conn?.disconnect() }
                 }
             }

@@ -190,6 +190,9 @@ object SingBoxCoreBridge {
                     destroyServerLocked(existing, quiet = true)
                     runCatching { activeMarkerFile(appCtx).delete() }
                 }
+                if (commandServer == null) {
+                    clearCacheFilesLocked(appCtx)
+                }
             }
 
             if (commandServer == null) {

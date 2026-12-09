@@ -168,6 +168,7 @@ class HasuapViewModel(
     val servicePickerState: StateFlow<ServicePickerUiState> = _servicePickerState.asStateFlow()
     private var servicePickerJob: Job? = null
     private var tunnelLaunchJob: Job? = null
+    private var applyMatchedJob: Job? = null
 
     private val _isRefreshingSubs = MutableStateFlow(false)
     val isRefreshingSubs: StateFlow<Boolean> = _isRefreshingSubs.asStateFlow()
@@ -630,7 +631,8 @@ class HasuapViewModel(
                 cfg
             }
             LiveLogBuffer.i("Proxy", "Selected node: ${profile.name} (${profile.protocol}/${profile.security})")
-            if (connectionState.value == ConnectionState.CONNECTED) {
+            val curState = connectionState.value
+            if (curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING) {
                 launchTunnelAfterPermission(
                     overrideSettings = updated,
                     overrideSelectedId = profile.id,
@@ -1030,10 +1032,12 @@ class HasuapViewModel(
 
     private suspend fun stopAndAwaitServicePicker() {
         val activeJob = servicePickerJob
-        servicePickerJob = null
         if (activeJob != null) {
             activeJob.cancel()
             runCatching { activeJob.join() }
+            if (servicePickerJob === activeJob) {
+                servicePickerJob = null
+            }
         }
         _servicePickerState.update { state ->
             state.copy(
@@ -1100,6 +1104,7 @@ class HasuapViewModel(
 
         servicePickerJob?.cancel()
         val ordered = ServiceServerMatcher.orderCandidates(scoped, activeProfile.value?.id)
+            .distinctBy { it.id }
         val initialRows = ordered.map { p ->
             ServerServiceMatchResult(profile = p, status = ServerMatchStatus.PENDING)
         }
@@ -1171,7 +1176,10 @@ class HasuapViewModel(
     ) {
         val targetName = _servicePickerState.value.activeTarget.name
         _servicePickerState.update { it.copy(isOpen = false) }
-        safeLaunch {
+        val prevApply = applyMatchedJob
+        prevApply?.cancel()
+        applyMatchedJob = safeLaunch {
+            runCatching { prevApply?.join() }
             stopAndAwaitServicePicker()
             prefsRepo.setSelectedProfileId(profile.id)
             val cfg = settings.value
@@ -1188,7 +1196,9 @@ class HasuapViewModel(
             emitMessage(String.format(currentStrings().servicePickerSelectedMsg, profile.name, targetName))
 
             val stealth = localPrefs.value.stealth
-            if (connectionState.value == ConnectionState.CONNECTED ||
+            val curState = connectionState.value
+            if (curState == ConnectionState.CONNECTED ||
+                curState == ConnectionState.CONNECTING ||
                 stealth.tunnelMode == TunnelMode.PROXY
             ) {
                 launchTunnelAfterPermission(
@@ -1917,6 +1927,7 @@ class HasuapViewModel(
     fun clearLogs() = LiveLogBuffer.clear()
 
     override fun onCleared() {
+        applyMatchedJob?.cancel()
         tunnelLaunchJob?.cancel()
         servicePickerJob?.cancel()
         serviceCheckJob?.cancel()

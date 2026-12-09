@@ -539,6 +539,8 @@ private class HeadlessProbePlatformInterface(
     @Volatile
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
+    private var monitorClosed: Boolean = true
+    @Volatile
     private var cachedCerts: List<String>? = null
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = false
@@ -551,21 +553,26 @@ private class HeadlessProbePlatformInterface(
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         closeDefaultInterfaceMonitor(listener)
+        monitorClosed = false
         findBestPhysicalNetwork()?.let { publishUpdate(it, listener) }
         val req = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = publishUpdate(network, listener)
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
-                publishUpdate(network, listener, linkProperties)
+            override fun onAvailable(network: Network) {
+                if (!monitorClosed) publishUpdate(network, listener)
+            }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (!monitorClosed) publishUpdate(network, listener, linkProperties)
+            }
         }
         defaultNetworkCallback = cb
         runCatching { connectivityManager?.registerNetworkCallback(req, cb) }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+        monitorClosed = true
         val cb = defaultNetworkCallback
         defaultNetworkCallback = null
         if (cb != null) runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
@@ -727,8 +734,10 @@ private class HeadlessProbePlatformInterface(
         listener: InterfaceUpdateListener,
         lp: LinkProperties? = null
     ) {
+        if (monitorClosed) return
         val cm = connectivityManager ?: return
         runCatching {
+            if (monitorClosed) return
             val caps = cm.getNetworkCapabilities(network)
             if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
             val props = lp ?: cm.getLinkProperties(network) ?: return
@@ -736,7 +745,9 @@ private class HeadlessProbePlatformInterface(
             val idx = runCatching { NetworkInterface.getByName(name)?.index ?: -1 }.getOrDefault(-1)
             val metered = caps?.let { !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) } ?: false
             underlyingNetwork.set(network)
-            listener.updateDefaultInterface(name, idx, metered, false)
+            if (!monitorClosed) {
+                listener.updateDefaultInterface(name, idx, metered, false)
+            }
         }
     }
 

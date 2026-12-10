@@ -1,6 +1,7 @@
 package com.example
 
 import android.util.Base64
+import com.example.core.AppUpdateChecker
 import com.example.core.ConfigBackupManager
 import com.example.core.LatencyProber
 import com.example.core.ProbeRule
@@ -15,6 +16,7 @@ import com.example.core.UriParser
 import com.example.core.WarpClient
 import com.example.core.XrayConfigCompiler
 import com.example.data.LocalVaultRepository
+import com.example.model.AutoSelectConfig
 import com.example.model.CustomQuickActionType
 import com.example.model.CustomQuickTile
 import com.example.model.CustomServiceTile
@@ -790,5 +792,226 @@ class HasuapCoreTest {
         assertEquals(listOf("youtube", "cs_reddit"), activeSvc)
         assertFalse("cs_reddit" in TileOrderManager.availableServiceTargets(activeSvc, decodedSvc).map { it.id })
         assertTrue("cs_reddit" in TileOrderManager.availableServiceTargets(listOf("youtube"), decodedSvc).map { it.id })
+    }
+
+    @Test
+    fun `AutoSelectConfig rules control LatencyProber and SingBoxConfigCompiler`() {
+        val infoNode = VpnProfile(
+            id = "n_info",
+            name = "INFO Expire 2026",
+            protocol = ProtocolType.VLESS.key,
+            address = "info.example.com",
+            port = 443,
+            uuid = "11111111-1111-1111-1111-111111111111",
+            lastPingMs = 15
+        )
+        val fastDe = VpnProfile(
+            id = "n_de",
+            name = "DE Frankfurt",
+            protocol = ProtocolType.VLESS.key,
+            address = "de.example.com",
+            port = 443,
+            uuid = "22222222-2222-2222-2222-222222222222",
+            lastPingMs = 45
+        )
+        val favFi = VpnProfile(
+            id = "n_fi",
+            name = "FI Helsinki",
+            protocol = ProtocolType.VLESS.key,
+            address = "fi.example.com",
+            port = 443,
+            uuid = "33333333-3333-3333-3333-333333333333",
+            favorite = true,
+            lastPingMs = 110
+        )
+        val slowNl = VpnProfile(
+            id = "n_nl",
+            name = "NL Amsterdam",
+            protocol = ProtocolType.VLESS.key,
+            address = "nl.example.com",
+            port = 443,
+            uuid = "44444444-4444-4444-4444-444444444444",
+            lastPingMs = 420
+        )
+        val all = listOf(infoNode, fastDe, favFi, slowNl)
+
+        // Exclude info node -> DE Frankfurt wins fastest
+        val excludeSettings = TunnelSettings(
+            selectionMode = SelectionMode.URLTEST.key,
+            autoSelectConfig = AutoSelectConfig(
+                excludeNameKeywords = "info, expire",
+                maxPingMs = 200
+            )
+        )
+        assertEquals("n_de", LatencyProber.selectBestNode(all, excludeSettings, null)?.id)
+
+        // Prefer favorites -> FI Helsinki wins even though DE is faster
+        val favSettings = excludeSettings.copy(
+            autoSelectConfig = excludeSettings.autoSelectConfig.copy(preferFavorites = true)
+        )
+        assertEquals("n_fi", LatencyProber.selectBestNode(all, favSettings, null)?.id)
+
+        // Preferred regions -> NL wins over DE when maxPingMs is disabled
+        val regionSettings = TunnelSettings(
+            selectionMode = SelectionMode.URLTEST.key,
+            autoSelectConfig = AutoSelectConfig(
+                excludeNameKeywords = "info",
+                preferredRegions = "NL"
+            )
+        )
+        assertEquals("n_nl", LatencyProber.selectBestNode(all, regionSettings, null)?.id)
+
+        // Fallback sorted by ping with custom tolerance & interruptConnectionsOnSwitch
+        val fallbackRules = AutoSelectConfig(
+            excludeNameKeywords = "info",
+            preferFavorites = false,
+            fallbackSortByPing = true,
+            fallbackToleranceMs = 450,
+            interruptConnectionsOnSwitch = true
+        )
+        val roundtrip = AutoSelectConfig.fromMap(fallbackRules.toMap())
+        assertEquals(fallbackRules, roundtrip)
+
+        val fbSettings = TunnelSettings(
+            selectionMode = SelectionMode.FALLBACK.key,
+            autoSelectConfig = fallbackRules
+        )
+        assertEquals("n_de", LatencyProber.selectBestNode(all, fbSettings, null)?.id)
+
+        val compiled = SingBoxConfigCompiler.compile(
+            profiles = all,
+            selectedProfileId = null,
+            settings = fbSettings,
+            rules = emptyList()
+        )
+        val outbounds = JSONObject(compiled.json).getJSONArray("outbounds")
+        val byTag = (0 until outbounds.length())
+            .map { outbounds.getJSONObject(it) }
+            .associateBy { it.getString("tag") }
+
+        val autoObj = byTag["auto"]!!
+        val autoOutbounds = autoObj.getJSONArray("outbounds")
+        val autoList = (0 until autoOutbounds.length()).map { autoOutbounds.getString(it) }
+        assertFalse("INFO Expire 2026" in autoList)
+        assertTrue("DE Frankfurt" in autoList)
+        assertTrue(autoObj.getBoolean("interrupt_exist_connections"))
+
+        val fbObj = byTag["fallback"]!!
+        assertEquals(450, fbObj.getInt("tolerance"))
+        assertTrue(fbObj.getBoolean("interrupt_exist_connections"))
+        val fbList = (0 until fbObj.getJSONArray("outbounds").length()).map {
+            fbObj.getJSONArray("outbounds").getString(it)
+        }
+        assertEquals("DE Frankfurt", fbList.first())
+        assertFalse("INFO Expire 2026" in fbList)
+    }
+
+    @Test
+    fun warpProxyToWarp_detoursThroughSelectedNodeOrAutoOrFallback() {
+        val node1 = VpnProfile(
+            id = "srv_1",
+            name = "DE Node",
+            protocol = ProtocolType.VLESS.key,
+            address = "de.example.com",
+            port = 443,
+            uuid = "11111111-1111-1111-1111-111111111111"
+        )
+        val node2 = VpnProfile(
+            id = "srv_2",
+            name = "NL Node",
+            protocol = ProtocolType.VLESS.key,
+            address = "nl.example.com",
+            port = 443,
+            uuid = "22222222-2222-2222-2222-222222222222"
+        )
+        val readyWarp = WarpConfig(
+            enabled = true,
+            mode = WarpMode.PROXY_TO_WARP.key,
+            privateKey = "privKey==",
+            peerPublicKey = "pubKey==",
+            ipv4 = "172.16.0.2/32",
+            endpoint = "162.159.192.1:2408"
+        )
+
+        val manualCompiled = SingBoxConfigCompiler.compile(
+            profiles = listOf(node1, node2),
+            selectedProfileId = "srv_2",
+            settings = TunnelSettings(selectionMode = SelectionMode.MANUAL.key, warpConfig = readyWarp),
+            rules = emptyList()
+        )
+        val manualWarpEp = JSONObject(manualCompiled.json)
+            .getJSONArray("endpoints")
+            .getJSONObject(0)
+        assertEquals("warp-out", manualWarpEp.getString("tag"))
+        assertEquals("NL Node", manualWarpEp.getString("detour"))
+
+        val fallbackCompiled = SingBoxConfigCompiler.compile(
+            profiles = listOf(node1, node2),
+            selectedProfileId = "srv_2",
+            settings = TunnelSettings(selectionMode = SelectionMode.FALLBACK.key, warpConfig = readyWarp),
+            rules = emptyList()
+        )
+        val fallbackWarpEp = JSONObject(fallbackCompiled.json)
+            .getJSONArray("endpoints")
+            .getJSONObject(0)
+        assertEquals("fallback", fallbackWarpEp.getString("detour"))
+
+        val urlTestCompiled = SingBoxConfigCompiler.compile(
+            profiles = listOf(node1, node2),
+            selectedProfileId = "srv_2",
+            settings = TunnelSettings(selectionMode = SelectionMode.URLTEST.key, warpConfig = readyWarp),
+            rules = emptyList()
+        )
+        val autoWarpEp = JSONObject(urlTestCompiled.json)
+            .getJSONArray("endpoints")
+            .getJSONObject(0)
+        assertEquals("auto", autoWarpEp.getString("detour"))
+    }
+
+    @Test
+    fun appUpdateChecker_parsesLatestStableTagOnly_andComparesSemver() {
+        assertTrue(AppUpdateChecker.isNewerVersion("v1.2.0", "1.0.0"))
+        assertTrue(AppUpdateChecker.isNewerVersion("1.0.1", "1.0.0"))
+        assertFalse(AppUpdateChecker.isNewerVersion("v1.0.0", "1.0.0"))
+        assertFalse(AppUpdateChecker.isNewerVersion("v0.9.9", "1.0.0"))
+        assertFalse(AppUpdateChecker.isNewerVersion("v2.0.0-beta.1", "1.0.0"))
+
+        val releaseJson = """
+            {
+              "tag_name": "v1.3.0",
+              "name": "Hasuap v1.3.0",
+              "html_url": "https://github.com/Andreydr0id/Hasuap/releases/tag/v1.3.0",
+              "draft": false,
+              "prerelease": false,
+              "body": "Stability & WARP proxy fixes",
+              "assets": [
+                {
+                  "name": "hasuap-armeabi-v7a.apk",
+                  "browser_download_url": "https://github.com/Andreydr0id/Hasuap/releases/download/v1.3.0/hasuap-armeabi-v7a.apk"
+                },
+                {
+                  "name": "hasuap-universal-release.apk",
+                  "browser_download_url": "https://github.com/Andreydr0id/Hasuap/releases/download/v1.3.0/hasuap-universal-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = AppUpdateChecker.parseLatestReleaseJson(releaseJson, currentVersion = "1.0.0")
+        assertNotNull(parsed)
+        assertEquals("v1.3.0", parsed!!.latestTag)
+        assertTrue(parsed.isUpdateAvailable)
+        assertEquals(
+            "https://github.com/Andreydr0id/Hasuap/releases/download/v1.3.0/hasuap-universal-release.apk",
+            parsed.apkDownloadUrl
+        )
+
+        val prereleaseJson = """
+            {
+              "tag_name": "v2.0.0-rc1",
+              "draft": false,
+              "prerelease": true
+            }
+        """.trimIndent()
+        assertNull(AppUpdateChecker.parseLatestReleaseJson(prereleaseJson, currentVersion = "1.0.0"))
     }
 }

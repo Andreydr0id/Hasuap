@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -20,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -39,15 +42,20 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -71,6 +79,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.BuildConfig
+import com.example.core.AppUpdateChecker
+import com.example.core.AppUpdateState
 import com.example.core.CompiledSingBoxResult
 import com.example.data.CoreEnginePreference
 import com.example.data.HwidConfig
@@ -83,8 +94,10 @@ import com.example.model.CoreEngineStatus
 import com.example.model.InstalledAppInfo
 import com.example.model.LogEntry
 import com.example.model.RoutingRule
+import com.example.model.SelectionMode
 import com.example.model.SplitTunnelMode
 import com.example.model.TunnelSettings
+import com.example.model.VpnProfile
 import com.example.ui.theme.ThemeMode
 import com.example.vpn.RootProbeStatus
 import com.google.firebase.auth.FirebaseUser
@@ -92,6 +105,7 @@ import com.google.firebase.auth.FirebaseUser
 enum class SettingsSection {
     MAIN,
     HWID,
+    AUTO_SELECT,
     ROUTING,
     SPLIT_TUNNEL,
     CORE_NETWORK,
@@ -107,6 +121,8 @@ fun SettingsScreen(
     user: FirebaseUser?,
     localPrefs: LocalAppPrefs,
     settings: TunnelSettings,
+    profiles: List<VpnProfile> = emptyList(),
+    isPingingAll: Boolean = false,
     routingRules: List<RoutingRule>,
     installedApps: List<InstalledAppInfo>,
     coreStatus: CoreEngineStatus,
@@ -119,6 +135,8 @@ fun SettingsScreen(
     requestedSection: SettingsSection? = null,
     onConsumeRequestedSection: () -> Unit = {},
     onUpdateSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
+    onSaveAutoSelectSettings: ((TunnelSettings) -> TunnelSettings) -> Unit = onUpdateSettings,
+    onPingAll: () -> Unit = {},
     onAddRule: (RoutingRule) -> Unit,
     onToggleRule: (RoutingRule) -> Unit,
     onDeleteRule: (RoutingRule) -> Unit,
@@ -150,6 +168,8 @@ fun SettingsScreen(
     onMigrateLocalToCloud: () -> Unit,
     onClearData: () -> Unit,
     onNotify: (String) -> Unit,
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onCheckForUpdates: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var section by remember { mutableStateOf(SettingsSection.MAIN) }
@@ -168,6 +188,21 @@ fun SettingsScreen(
                 hwidConfig = localPrefs.hwid,
                 onUpdateHwid = onUpdateHwid,
                 onRegenerateHwid = onRegenerateHwid,
+                onBack = { section = SettingsSection.MAIN },
+                onNotify = onNotify,
+                modifier = modifier
+            )
+        }
+
+        SettingsSection.AUTO_SELECT -> {
+            BackHandler { section = SettingsSection.MAIN }
+            AutoSelectSettingsSubScreen(
+                settings = settings,
+                profiles = profiles,
+                selectedProfileId = localPrefs.selectedProfileId,
+                isPingingAll = isPingingAll,
+                onPingAll = onPingAll,
+                onSaveAutoSelectSettings = onSaveAutoSelectSettings,
                 onBack = { section = SettingsSection.MAIN },
                 onNotify = onNotify,
                 modifier = modifier
@@ -296,6 +331,8 @@ fun SettingsScreen(
                 compiledConfig = compiledConfig,
                 logCount = logs.size,
                 hasLocalDataToMigrate = hasLocalDataToMigrate,
+                updateState = updateState,
+                onCheckForUpdates = onCheckForUpdates,
                 onOpenSection = { section = it },
                 onToggleHwid = { enabled -> onUpdateHwid { it.copy(enabled = enabled) } },
                 onLanguageChange = onLanguageChange,
@@ -317,6 +354,8 @@ private fun MainSettingsHub(
     compiledConfig: CompiledSingBoxResult,
     logCount: Int,
     hasLocalDataToMigrate: Boolean,
+    updateState: AppUpdateState,
+    onCheckForUpdates: () -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
     onToggleHwid: (Boolean) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
@@ -337,6 +376,11 @@ private fun MainSettingsHub(
     }
 
     if (showAboutDialog) {
+        val openBrowser: (String) -> Unit = { url ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
             icon = {
@@ -348,9 +392,12 @@ private fun MainSettingsHub(
             },
             title = { Text(strings.aboutTitle) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = strings.aboutSubtitle,
+                        text = strings.aboutSubtitle.replace("1.0.0", BuildConfig.VERSION_NAME),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                     )
                     Text(
@@ -364,12 +411,127 @@ private fun MainSettingsHub(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = { openBrowser(AppUpdateChecker.GITHUB_REPO_URL) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("about_github_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.aboutGithubButton)
+                    }
+                    FilledTonalButton(
+                        onClick = onCheckForUpdates,
+                        enabled = updateState !is AppUpdateState.Checking,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("about_check_updates_button")
+                    ) {
+                        if (updateState is AppUpdateState.Checking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.updateChecking)
+                        } else {
+                            Icon(
+                                Icons.Outlined.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.updateCheckButton)
+                        }
+                    }
+                    when (val upd = updateState) {
+                        is AppUpdateState.UpdateAvailable -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = String.format(
+                                            strings.updateAvailableInline,
+                                            upd.info.latestTag,
+                                            BuildConfig.VERSION_NAME
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    if (upd.info.releaseNotes.isNotBlank()) {
+                                        Text(
+                                            text = upd.info.releaseNotes.take(240),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            openBrowser(upd.info.apkDownloadUrl ?: upd.info.releaseUrl)
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("about_download_update_button")
+                                    ) {
+                                        Text(strings.updateDownloadButton)
+                                    }
+                                }
+                            }
+                        }
+                        is AppUpdateState.UpToDate -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = String.format(strings.updateUpToDate, upd.info.latestTag),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                        is AppUpdateState.Error -> {
+                            Text(
+                                text = "${strings.updateCheckFailed}: ${upd.message}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = strings.updateLatestTagOnlyNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     FilledTonalButton(
                         onClick = {
                             showAboutDialog = false
                             showCoreDialog = true
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("about_libbox_guide_button")
                     ) {
                         Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -754,7 +916,30 @@ private fun MainSettingsHub(
                     if (localPrefs.stealth.holdWakeLock) append(" • WakeLock")
                     if (localPrefs.stealth.rootOomProtect || localPrefs.stealth.rootGlobalProxy) append(" • Root")
                 }
+                val autoSelectSummary = when (settings.selectionModeEnum) {
+                    SelectionMode.URLTEST -> String.format(
+                        strings.autoSelectSubtitleSummaryUrlTest,
+                        settings.urlTestToleranceMs,
+                        settings.urlTestIntervalSec
+                    )
+                    SelectionMode.FALLBACK -> String.format(
+                        strings.autoSelectSubtitleSummaryFallback,
+                        settings.autoSelectConfig.fallbackToleranceMs,
+                        settings.urlTestIntervalSec
+                    )
+                    SelectionMode.MANUAL -> strings.autoSelectSubtitleSummaryManual
+                }
                 SettingsGroupBlock(label = strings.settingsGroupNetwork) {
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.Speed,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        title = strings.autoSelectSettingsTitle,
+                        subtitle = autoSelectSummary,
+                        onClick = { onOpenSection(SettingsSection.AUTO_SELECT) },
+                        modifier = Modifier.testTag("settings_auto_select_row")
+                    )
+                    SettingsRowDivider()
                     SettingsGroupRow(
                         icon = Icons.Outlined.Shield,
                         iconBg = MaterialTheme.colorScheme.tertiaryContainer,
@@ -854,13 +1039,23 @@ private fun MainSettingsHub(
 
             // 7. About
             item {
+                val aboutSubtitle = when (updateState) {
+                    is AppUpdateState.UpdateAvailable ->
+                        String.format(strings.updateAvailableTitle, updateState.info.latestTag)
+                    else ->
+                        strings.settingsItemAboutDesc.replace("1.0.0", BuildConfig.VERSION_NAME)
+                }
                 SettingsGroupBlock(label = strings.settingsGroupAbout) {
                     SettingsGroupRow(
                         icon = Icons.Outlined.Info,
-                        iconBg = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        iconBg = if (updateState is AppUpdateState.UpdateAvailable)
+                            MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        iconTint = if (updateState is AppUpdateState.UpdateAvailable)
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                         title = strings.aboutTitle,
-                        subtitle = strings.settingsItemAboutDesc,
+                        subtitle = aboutSubtitle,
                         onClick = { showAboutDialog = true },
                         modifier = Modifier.testTag("settings_about_row")
                     )

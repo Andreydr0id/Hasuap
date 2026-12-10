@@ -8,6 +8,9 @@ import android.net.VpnService
 import android.os.Process
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.core.AppUpdateChecker
+import com.example.core.AppUpdateState
 import com.example.core.CompiledSingBoxResult
 import com.example.core.ConfigBackupManager
 import com.example.core.LatencyProber
@@ -55,6 +58,7 @@ import com.example.model.TrafficSnapshot
 import com.example.model.TunnelSettings
 import com.example.model.UiState
 import com.example.model.VpnProfile
+import com.example.model.WarpConfig
 import com.example.model.WarpEndpointResult
 import com.example.model.WarpMode
 import com.example.vpn.HasuapVpnService
@@ -206,6 +210,9 @@ class HasuapViewModel(
     private val _isRunningRootAction = MutableStateFlow(false)
     val isRunningRootAction: StateFlow<Boolean> = _isRunningRootAction.asStateFlow()
 
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
     val connectionState: StateFlow<ConnectionState> = HasuapVpnService.connectionState
     val coreStatus: StateFlow<CoreEngineStatus> = HasuapVpnService.coreStatus
     val mixedProxyActive: StateFlow<Boolean> = HasuapVpnService.mixedProxyActive
@@ -263,9 +270,8 @@ class HasuapViewModel(
     ) { list, cfg, lp ->
         LatencyProber.selectBestNode(
             profiles = list,
-            mode = cfg.selectionModeEnum,
-            currentSelectedId = lp.selectedProfileId,
-            toleranceMs = cfg.urlTestToleranceMs
+            settings = cfg,
+            currentSelectedId = lp.selectedProfileId
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
@@ -389,6 +395,8 @@ class HasuapViewModel(
                     syncCustomServiceResults(customTiles)
                 }
         }
+        // Quietly check GitHub latest release tag on startup (non-blocking, ignores offline errors)
+        checkForUpdates(manual = false)
     }
 
     private fun syncCustomServiceResults(customTiles: List<CustomServiceTile>) {
@@ -499,7 +507,12 @@ class HasuapViewModel(
                     HasuapVpnService.setTestingState()
                     _isRegisteringWarp.value = true
                     val registered = try {
-                        WarpClient.registerAccount(cfg.warpConfig)
+                        registerWarpViaProxy(
+                            warpConfig = cfg.warpConfig,
+                            cfg = cfg,
+                            nodeList = nodeList,
+                            preferredId = overrideSelectedId ?: localPrefs.value.selectedProfileId
+                        )
                     } finally {
                         _isRegisteringWarp.value = false
                     }
@@ -524,6 +537,7 @@ class HasuapViewModel(
                 // Hiddify-style auto-probe when in UrlTest / Fallback and no node has been measured yet
                 if (!skipAutoProbe &&
                     !hasWarpDirect &&
+                    cfg.autoSelectConfig.autoProbeOnConnect &&
                     nodeList.size > 1 &&
                     cfg.selectionModeEnum != SelectionMode.MANUAL &&
                     nodeList.none { it.lastPingMs > 0 }
@@ -539,9 +553,8 @@ class HasuapViewModel(
                 val selectedId = overrideSelectedId ?: localPrefs.value.selectedProfileId
                 val chosen = LatencyProber.selectBestNode(
                     profiles = nodeList,
-                    mode = cfg.selectionModeEnum,
-                    currentSelectedId = selectedId,
-                    toleranceMs = cfg.urlTestToleranceMs
+                    settings = cfg,
+                    currentSelectedId = selectedId
                 )
                 if (chosen != null && overrideSelectedId == null) {
                     prefsRepo.setSelectedProfileId(chosen.id)
@@ -659,7 +672,11 @@ class HasuapViewModel(
             val updated = if (cfg.selectionModeEnum != SelectionMode.MANUAL || wasPureWarp) {
                 cfg.copy(
                     selectionMode = SelectionMode.MANUAL.key,
-                    warpConfig = if (wasPureWarp) cfg.warpConfig.copy(enabled = false) else cfg.warpConfig
+                    warpConfig = if (wasPureWarp) {
+                        cfg.warpConfig.copy(enabled = false, mode = WarpMode.PROXY_TO_WARP.key)
+                    } else {
+                        cfg.warpConfig
+                    }
                 ).also { repository.saveTunnelSettings(it) }
             } else {
                 cfg
@@ -682,7 +699,11 @@ class HasuapViewModel(
             val wasPureWarp = current.warpConfig.enabled && current.warpConfig.modeEnum == WarpMode.DIRECT
             val updated = current.copy(
                 selectionMode = mode.key,
-                warpConfig = if (wasPureWarp) current.warpConfig.copy(enabled = false) else current.warpConfig
+                warpConfig = if (wasPureWarp) {
+                    current.warpConfig.copy(enabled = false, mode = WarpMode.PROXY_TO_WARP.key)
+                } else {
+                    current.warpConfig
+                }
             )
             repository.saveTunnelSettings(updated)
             LiveLogBuffer.i("Proxy", "Selection mode -> ${mode.key}")
@@ -834,13 +855,13 @@ class HasuapViewModel(
                     }
                 }
                 val reachable = results.values.count { it > 0 }
-                if (settings.value.selectionModeEnum != SelectionMode.MANUAL) {
+                val curSettings = settings.value
+                if (curSettings.selectionModeEnum != SelectionMode.MANUAL) {
                     val updated = list.map { it.copy(lastPingMs = results[it.id] ?: it.lastPingMs) }
                     LatencyProber.selectBestNode(
-                        updated,
-                        settings.value.selectionModeEnum,
-                        localPrefs.value.selectedProfileId,
-                        settings.value.urlTestToleranceMs
+                        profiles = updated,
+                        settings = curSettings,
+                        currentSelectedId = localPrefs.value.selectedProfileId
                     )?.let { best ->
                         prefsRepo.setSelectedProfileId(best.id)
                     }
@@ -1235,7 +1256,11 @@ class HasuapViewModel(
             val updated = if (cfg.selectionModeEnum != SelectionMode.MANUAL || wasPureWarp) {
                 cfg.copy(
                     selectionMode = SelectionMode.MANUAL.key,
-                    warpConfig = if (wasPureWarp) cfg.warpConfig.copy(enabled = false) else cfg.warpConfig
+                    warpConfig = if (wasPureWarp) {
+                        cfg.warpConfig.copy(enabled = false, mode = WarpMode.PROXY_TO_WARP.key)
+                    } else {
+                        cfg.warpConfig
+                    }
                 ).also { repository.saveTunnelSettings(it) }
             } else {
                 cfg
@@ -1472,12 +1497,82 @@ class HasuapViewModel(
         }
     }
 
+    fun updateAutoSelectSettings(transform: (TunnelSettings) -> TunnelSettings) {
+        safeLaunch {
+            val current = settings.value
+            val wasPureWarp = current.warpConfig.enabled && current.warpConfig.modeEnum == WarpMode.DIRECT
+            val transformed = transform(current)
+            val next = if (wasPureWarp && transformed.selectionMode != current.selectionMode) {
+                transformed.copy(
+                    warpConfig = transformed.warpConfig.copy(
+                        enabled = false,
+                        mode = WarpMode.PROXY_TO_WARP.key
+                    )
+                )
+            } else {
+                transformed
+            }
+            repository.saveTunnelSettings(next)
+                .onSuccess {
+                    if (next.selectionModeEnum != SelectionMode.MANUAL && profiles.value.isNotEmpty()) {
+                        LatencyProber.selectBestNode(
+                            profiles = profiles.value,
+                            settings = next,
+                            currentSelectedId = localPrefs.value.selectedProfileId
+                        )?.let { best ->
+                            prefsRepo.setSelectedProfileId(best.id)
+                        }
+                    }
+                    if (connectionState.value == ConnectionState.CONNECTED && profiles.value.isNotEmpty()) {
+                        launchTunnelAfterPermission(
+                            overrideSettings = next,
+                            skipAutoProbe = !next.autoSelectConfig.autoProbeOnConnect
+                        )
+                    }
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Settings sync error") }
+        }
+    }
+
+    private suspend fun registerWarpViaProxy(
+        warpConfig: WarpConfig,
+        cfg: TunnelSettings = settings.value,
+        nodeList: List<VpnProfile> = profiles.value,
+        preferredId: String? = localPrefs.value.selectedProfileId
+    ): Result<WarpConfig> {
+        if (HasuapVpnService.mixedProxyActive.value) {
+            val activePort = HasuapVpnService.activeMixedPort.value
+            if (activePort in 1024..65535) {
+                val viaActive = WarpClient.registerAccount(warpConfig, proxyPort = activePort)
+                if (viaActive.isSuccess) return viaActive
+            }
+        }
+        val proxyCandidates = nodeList.filter {
+            it.id.isNotBlank() &&
+                it.address.isNotBlank() &&
+                it.port in 1..65535 &&
+                it.protocolEnum != ProtocolType.WARP
+        }
+        if (proxyCandidates.isNotEmpty()) {
+            val viaTemp = ServiceServerMatcher.withTemporaryProxy(
+                context = appContext,
+                candidates = proxyCandidates,
+                settings = cfg,
+                activeProfileId = preferredId
+            ) { port, _ ->
+                WarpClient.registerAccount(warpConfig, proxyPort = port)
+            }
+            if (viaTemp != null) return viaTemp
+        }
+        return WarpClient.registerAccount(warpConfig, proxyPort = null)
+    }
+
     fun registerWarpAccount() {
         if (_isRegisteringWarp.value) return
         safeLaunch {
             _isRegisteringWarp.value = true
             try {
-                WarpClient.registerAccount(settings.value.warpConfig)
+                registerWarpViaProxy(settings.value.warpConfig)
                     .onSuccess { updatedWarp ->
                         repository.saveTunnelSettings(
                             settings.value.copy(
@@ -1493,6 +1588,50 @@ class HasuapViewModel(
             } finally {
                 _isRegisteringWarp.value = false
             }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_updateState.value is AppUpdateState.Checking) return
+        safeLaunch {
+            if (manual) {
+                _updateState.value = AppUpdateState.Checking
+            }
+            val proxyPort = if (HasuapVpnService.mixedProxyActive.value) {
+                HasuapVpnService.activeMixedPort.value
+            } else {
+                null
+            }
+            AppUpdateChecker.checkLatestRelease(
+                currentVersion = BuildConfig.VERSION_NAME,
+                proxyPort = proxyPort
+            ).onSuccess { info ->
+                if (info.isUpdateAvailable) {
+                    _updateState.value = AppUpdateState.UpdateAvailable(
+                        info = info,
+                        dialogDismissed = false
+                    )
+                } else if (manual) {
+                    _updateState.value = AppUpdateState.UpToDate(info)
+                } else {
+                    _updateState.value = AppUpdateState.Idle
+                }
+            }.onFailure { err ->
+                if (manual) {
+                    _updateState.value = AppUpdateState.Error(
+                        err.localizedMessage ?: currentStrings().updateCheckFailed
+                    )
+                } else {
+                    _updateState.value = AppUpdateState.Idle
+                }
+            }
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        val current = _updateState.value
+        if (current is AppUpdateState.UpdateAvailable) {
+            _updateState.value = current.copy(dialogDismissed = true)
         }
     }
 
@@ -1983,11 +2122,40 @@ class HasuapViewModel(
                     tlsConfig = it.tlsConfig.copy(fragmentEnabled = !it.tlsConfig.fragmentEnabled)
                 )
             }
-            QuickSetupTileId.WARP_DETOUR -> updateSettings {
-                it.copy(
-                    activePreset = IncyPreset.CUSTOM.key,
-                    warpConfig = it.warpConfig.copy(enabled = !it.warpConfig.enabled)
-                )
+            QuickSetupTileId.WARP_DETOUR -> {
+                safeLaunch {
+                    val cur = settings.value
+                    val nonWarpServersExist = profiles.value.any { it.protocolEnum != ProtocolType.WARP }
+                    val isPureWarpNow = cur.warpConfig.enabled && cur.warpConfig.modeEnum == WarpMode.DIRECT
+                    val nextEnabled = !cur.warpConfig.enabled
+                    val nextMode = when {
+                        // In any non-WARP server selection, the WARP tile chains WARP additionally
+                        // (PROXY_TO_WARP / WARP_TO_PROXY / WARP_IN_WARP) rather than replacing the server.
+                        nonWarpServersExist && !isPureWarpNow && cur.warpConfig.modeEnum == WarpMode.DIRECT ->
+                            WarpMode.PROXY_TO_WARP.key
+                        nonWarpServersExist && !nextEnabled && cur.warpConfig.modeEnum == WarpMode.DIRECT ->
+                            WarpMode.PROXY_TO_WARP.key
+                        else -> cur.warpConfig.mode
+                    }
+                    val next = cur.copy(
+                        activePreset = IncyPreset.CUSTOM.key,
+                        warpConfig = cur.warpConfig.copy(
+                            enabled = nextEnabled,
+                            mode = nextMode
+                        )
+                    )
+                    repository.saveTunnelSettings(next)
+                    LiveLogBuffer.i(
+                        "WARP",
+                        "Quick tile WARP -> enabled=$nextEnabled, mode=${next.warpConfig.mode}"
+                    )
+                    if (connectionState.value == ConnectionState.CONNECTED) {
+                        launchTunnelAfterPermission(
+                            overrideSettings = next,
+                            skipAutoProbe = true
+                        )
+                    }
+                }
             }
             QuickSetupTileId.AD_BLOCK -> updateSettings {
                 it.copy(

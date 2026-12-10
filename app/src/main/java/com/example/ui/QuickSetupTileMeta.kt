@@ -87,15 +87,22 @@ internal fun resolveQuickTilePresentation(
         stateLabel = if (settings.tlsConfig.fragmentEnabled) strings.tilesStateOn else strings.tilesStateOff,
         accentTertiary = tileId.accentTertiary
     )
-    QuickSetupTileId.WARP_DETOUR -> QuickTilePresentation(
-        id = tileId.id,
-        testTag = tileId.testTag,
-        icon = Icons.Rounded.Public,
-        label = strings.toggleWarp,
-        isActive = settings.warpConfig.enabled,
-        stateLabel = if (settings.warpConfig.enabled) strings.tilesStateOn else strings.tilesStateOff,
-        accentTertiary = tileId.accentTertiary
-    )
+    QuickSetupTileId.WARP_DETOUR -> {
+        val isChained = settings.warpConfig.enabled && settings.warpConfig.modeEnum != WarpMode.DIRECT
+        QuickTilePresentation(
+            id = tileId.id,
+            testTag = tileId.testTag,
+            icon = Icons.Rounded.Public,
+            label = strings.toggleWarp,
+            isActive = settings.warpConfig.enabled,
+            stateLabel = when {
+                !settings.warpConfig.enabled -> strings.tilesStateOff
+                isChained -> "+WARP"
+                else -> strings.tilesStateOn
+            },
+            accentTertiary = tileId.accentTertiary
+        )
+    }
     QuickSetupTileId.AD_BLOCK -> QuickTilePresentation(
         id = tileId.id,
         testTag = tileId.testTag,

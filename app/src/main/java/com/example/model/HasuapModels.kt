@@ -473,12 +473,63 @@ data class RoutingFlags(
 }
 
 @Keep
+@IgnoreExtraProperties
+data class AutoSelectConfig(
+    val preferFavorites: Boolean = false,
+    val fallbackSortByPing: Boolean = false,
+    val fallbackToleranceMs: Int = 300,
+    val maxPingMs: Int = 0,
+    val autoProbeOnConnect: Boolean = true,
+    val interruptConnectionsOnSwitch: Boolean = false,
+    val preferredRegions: String = "",
+    val excludeNameKeywords: String = ""
+) {
+    fun preferredTokens(): List<String> = parseKeywords(preferredRegions)
+    fun excludedTokens(): List<String> = parseKeywords(excludeNameKeywords)
+
+    fun toMap(): Map<String, Any> = mapOf(
+        "preferFavorites" to preferFavorites,
+        "fallbackSortByPing" to fallbackSortByPing,
+        "fallbackToleranceMs" to fallbackToleranceMs.coerceIn(50, 5000),
+        "maxPingMs" to maxPingMs.coerceIn(0, 10000),
+        "autoProbeOnConnect" to autoProbeOnConnect,
+        "interruptConnectionsOnSwitch" to interruptConnectionsOnSwitch,
+        "preferredRegions" to preferredRegions.trim().take(240),
+        "excludeNameKeywords" to excludeNameKeywords.trim().take(240)
+    )
+
+    companion object {
+        fun parseKeywords(raw: String): List<String> =
+            raw.split(',', ';', '\n')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(20)
+
+        fun fromMap(map: Map<*, *>?): AutoSelectConfig {
+            if (map == null) return AutoSelectConfig()
+            return AutoSelectConfig(
+                preferFavorites = map["preferFavorites"] as? Boolean ?: false,
+                fallbackSortByPing = map["fallbackSortByPing"] as? Boolean ?: false,
+                fallbackToleranceMs = ((map["fallbackToleranceMs"] as? Number)?.toInt() ?: 300).coerceIn(50, 5000),
+                maxPingMs = ((map["maxPingMs"] as? Number)?.toInt() ?: 0).coerceIn(0, 10000),
+                autoProbeOnConnect = map["autoProbeOnConnect"] as? Boolean ?: true,
+                interruptConnectionsOnSwitch = map["interruptConnectionsOnSwitch"] as? Boolean ?: false,
+                preferredRegions = (map["preferredRegions"] as? String ?: "").take(240),
+                excludeNameKeywords = (map["excludeNameKeywords"] as? String ?: "").take(240)
+            )
+        }
+    }
+}
+
+@Keep
 data class TunnelSettings(
     val selectionMode: String = SelectionMode.URLTEST.key,
     val activePreset: String = IncyPreset.BALANCED.key,
     val urlTestEndpoint: String = "https://www.gstatic.com/generate_204",
     val urlTestIntervalSec: Int = 300,
     val urlTestToleranceMs: Int = 50,
+    val autoSelectConfig: AutoSelectConfig = AutoSelectConfig(),
     val tlsConfig: TlsTricksConfig = TlsTricksConfig(),
     val warpConfig: WarpConfig = WarpConfig(),
     val routingFlags: RoutingFlags = RoutingFlags(),
@@ -586,6 +637,7 @@ data class TunnelSettings(
         "urlTestEndpoint" to urlTestEndpoint.trim().ifBlank { "https://www.gstatic.com/generate_204" }.take(512),
         "urlTestIntervalSec" to urlTestIntervalSec.coerceIn(30, 86400),
         "urlTestToleranceMs" to urlTestToleranceMs.coerceIn(10, 5000),
+        "autoSelectConfig" to autoSelectConfig.toMap(),
         "tlsConfig" to tlsConfig.toMap(),
         "warpConfig" to warpConfig.toMap(),
         "routingFlags" to routingFlags.toMap(),
@@ -616,6 +668,7 @@ data class TunnelSettings(
                 urlTestEndpoint = data["urlTestEndpoint"] as? String ?: "https://www.gstatic.com/generate_204",
                 urlTestIntervalSec = (data["urlTestIntervalSec"] as? Number)?.toInt() ?: 300,
                 urlTestToleranceMs = (data["urlTestToleranceMs"] as? Number)?.toInt() ?: 50,
+                autoSelectConfig = AutoSelectConfig.fromMap(data["autoSelectConfig"] as? Map<*, *>),
                 tlsConfig = TlsTricksConfig.fromMap(data["tlsConfig"] as? Map<*, *>),
                 warpConfig = WarpConfig.fromMap(data["warpConfig"] as? Map<*, *>),
                 routingFlags = RoutingFlags.fromMap(data["routingFlags"] as? Map<*, *>),

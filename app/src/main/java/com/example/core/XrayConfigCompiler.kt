@@ -87,18 +87,26 @@ object XrayConfigCompiler {
             val chosen = profiles.firstOrNull { it.id == selectedProfileId }
             if (chosen != null && shouldUseXray(chosen, preference)) listOf(chosen) else emptyList()
         } else {
-            profiles
+            val supported = profiles
                 .filter { it.id.isNotBlank() && shouldUseXray(it, preference) }
                 .distinctBy { it.id }
+            val rulesCfg = settings.autoSelectConfig
+            val filtered = LatencyProber.filterAutoCandidates(supported, rulesCfg).ifEmpty { supported }
+            val prefTokens = rulesCfg.preferredTokens()
+            filtered
                 .sortedWith(
-                    compareBy<VpnProfile> { p ->
-                        when {
-                            p.id == selectedProfileId -> -1
-                            p.lastPingMs in 1..60000 -> p.lastPingMs
-                            p.lastPingMs == -1 -> 90000
-                            else -> 99999
+                    compareBy<VpnProfile>(
+                        { p -> if (p.id == selectedProfileId) -1 else 0 },
+                        { p -> if (rulesCfg.preferFavorites && p.favorite) 0 else 1 },
+                        { p -> if (prefTokens.isNotEmpty() && LatencyProber.matchesAnyToken(p, prefTokens)) 0 else 1 },
+                        { p ->
+                            when {
+                                p.lastPingMs in 1..60000 -> p.lastPingMs
+                                p.lastPingMs == -1 -> 90000
+                                else -> 99999
+                            }
                         }
-                    }
+                    )
                 )
                 .take(MAX_DELEGATED_NODES)
         }

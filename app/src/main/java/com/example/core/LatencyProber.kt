@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import com.example.model.AutoSelectConfig
 import com.example.model.SecurityMode
 import com.example.model.SelectionMode
+import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -198,34 +200,127 @@ object LatencyProber {
         pairs.toMap()
     }
 
+    fun matchesAnyToken(profile: VpnProfile, tokens: List<String>): Boolean {
+        if (tokens.isEmpty()) return false
+        val nameLower = profile.name.lowercase()
+        val addrLower = profile.address.lowercase()
+        return tokens.any { tok -> nameLower.contains(tok) || addrLower.contains(tok) }
+    }
+
+    fun filterAutoCandidates(
+        profiles: List<VpnProfile>,
+        rules: AutoSelectConfig
+    ): List<VpnProfile> {
+        if (profiles.isEmpty()) return emptyList()
+        val excluded = rules.excludedTokens()
+        val afterExclude = if (excluded.isEmpty()) {
+            profiles
+        } else {
+            profiles.filterNot { p -> matchesAnyToken(p, excluded) }.ifEmpty { profiles }
+        }
+        return if (rules.maxPingMs > 0) {
+            val withinCap = afterExclude.filter { it.lastPingMs in 1..rules.maxPingMs }
+            if (withinCap.isNotEmpty()) withinCap else afterExclude
+        } else {
+            afterExclude
+        }
+    }
+
+    fun prioritizeAutoCandidates(
+        candidates: List<VpnProfile>,
+        rules: AutoSelectConfig
+    ): List<VpnProfile> {
+        if (candidates.isEmpty()) return emptyList()
+        val preferred = rules.preferredTokens()
+        if (!rules.preferFavorites && preferred.isEmpty()) return candidates
+        return candidates.sortedWith(
+            compareBy<VpnProfile>(
+                { p -> if (rules.preferFavorites && p.favorite) 0 else 1 },
+                { p -> if (preferred.isNotEmpty() && matchesAnyToken(p, preferred)) 0 else 1 }
+            )
+        )
+    }
+
     /**
      * Hiddify-compatible best node selector supporting UrlTest (lowest latency with tolerance),
-     * Fallback (first reachable node), and Manual selection.
+     * Fallback (first reachable node or latency-sorted fallback), and Manual selection.
      */
     fun selectBestNode(
         profiles: List<VpnProfile>,
         mode: SelectionMode,
         currentSelectedId: String?,
         toleranceMs: Int = 50
+    ): VpnProfile? = selectBestNode(
+        profiles = profiles,
+        settings = TunnelSettings(
+            selectionMode = mode.key,
+            urlTestToleranceMs = toleranceMs
+        ),
+        currentSelectedId = currentSelectedId
+    )
+
+    fun selectBestNode(
+        profiles: List<VpnProfile>,
+        settings: TunnelSettings,
+        currentSelectedId: String?
     ): VpnProfile? {
         if (profiles.isEmpty()) return null
         val current = profiles.firstOrNull { it.id == currentSelectedId }
+        val mode = settings.selectionModeEnum
+        if (mode == SelectionMode.MANUAL) {
+            return current ?: profiles.first()
+        }
+
+        val rules = settings.autoSelectConfig
+        val filtered = filterAutoCandidates(profiles, rules)
+        val reachable = filtered.filter { it.lastPingMs > 0 }
+        if (reachable.isEmpty()) {
+            val prioritized = prioritizeAutoCandidates(filtered, rules)
+            return if (current != null && prioritized.any { it.id == current.id }) {
+                current
+            } else {
+                prioritized.firstOrNull() ?: current ?: profiles.first()
+            }
+        }
+
+        var pool = reachable
+        if (rules.preferFavorites) {
+            val favs = pool.filter { it.favorite }
+            if (favs.isNotEmpty()) pool = favs
+        }
+        val preferred = rules.preferredTokens()
+        if (preferred.isNotEmpty()) {
+            val matched = pool.filter { matchesAnyToken(it, preferred) }
+            if (matched.isNotEmpty()) pool = matched
+        }
+
+        val currentInPool = current?.takeIf { c -> pool.any { it.id == c.id } }
+
         return when (mode) {
             SelectionMode.MANUAL -> current ?: profiles.first()
-            SelectionMode.FALLBACK -> {
-                profiles.firstOrNull { it.lastPingMs > 0 }
-                    ?: current
-                    ?: profiles.first()
-            }
             SelectionMode.URLTEST -> {
-                val fastest = profiles.filter { it.lastPingMs > 0 }.minByOrNull { it.lastPingMs }
-                    ?: return current ?: profiles.first()
-                if (current != null && current.lastPingMs > 0 &&
-                    (current.lastPingMs - fastest.lastPingMs) <= toleranceMs
-                ) {
-                    current
+                val fastest = pool.minBy { it.lastPingMs }
+                val tolerance = settings.urlTestToleranceMs.coerceIn(10, 5000)
+                if (currentInPool != null && (currentInPool.lastPingMs - fastest.lastPingMs) <= tolerance) {
+                    currentInPool
                 } else {
                     fastest
+                }
+            }
+            SelectionMode.FALLBACK -> {
+                val ordered = if (rules.fallbackSortByPing) {
+                    pool.sortedBy { it.lastPingMs }
+                } else {
+                    pool
+                }
+                val primary = ordered.first()
+                if (rules.fallbackSortByPing &&
+                    currentInPool != null &&
+                    (currentInPool.lastPingMs - primary.lastPingMs) <= rules.fallbackToleranceMs.coerceIn(50, 5000)
+                ) {
+                    currentInPool
+                } else {
+                    primary
                 }
             }
         }

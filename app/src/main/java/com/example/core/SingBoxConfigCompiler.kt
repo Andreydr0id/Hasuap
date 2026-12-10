@@ -216,45 +216,89 @@ object SingBoxConfigCompiler {
             put("interrupt_exist_connections", true)
         })
 
-        // Hiddify-style UrlTest Auto-Select ("auto")
+        // Hiddify-style UrlTest Auto-Select ("auto") & Fallback ("fallback")
         if (hasNodes) {
+            val rulesCfg = settings.autoSelectConfig
+            val validProfiles = profiles.filter { it.id in profileTagById }
+            val filteredCandidates = LatencyProber.filterAutoCandidates(validProfiles, rulesCfg)
+                .ifEmpty { validProfiles }
+
+            var autoPool = filteredCandidates
+            if (rulesCfg.preferFavorites) {
+                val favs = autoPool.filter { it.favorite && it.lastPingMs != LatencyProber.PING_TIMEOUT }
+                    .ifEmpty { autoPool.filter { it.favorite } }
+                if (favs.isNotEmpty()) autoPool = favs
+            }
+            val prefTokens = rulesCfg.preferredTokens()
+            if (prefTokens.isNotEmpty()) {
+                val regionPool = autoPool.filter {
+                    LatencyProber.matchesAnyToken(it, prefTokens) && it.lastPingMs != LatencyProber.PING_TIMEOUT
+                }.ifEmpty {
+                    autoPool.filter { LatencyProber.matchesAnyToken(it, prefTokens) }
+                }
+                if (regionPool.isNotEmpty()) autoPool = regionPool
+            }
+
+            val autoTags = autoPool.mapNotNull { profileTagById[it.id] }.ifEmpty { nodeTags }
+            val endpointUrl = settings.urlTestEndpoint.ifBlank { "https://www.gstatic.com/generate_204" }
+            val intervalStr = "${settings.urlTestIntervalSec.coerceIn(30, 86400)}s"
+
             outbounds.put(JSONObject().apply {
                 put("type", "urltest")
                 put("tag", "auto")
-                put("outbounds", JSONArray(nodeTags))
-                put("url", settings.urlTestEndpoint.ifBlank { "https://www.gstatic.com/generate_204" })
-                put("interval", "${settings.urlTestIntervalSec.coerceAtLeast(30)}s")
+                put("outbounds", JSONArray(autoTags))
+                put("url", endpointUrl)
+                put("interval", intervalStr)
                 put("tolerance", settings.urlTestToleranceMs.coerceIn(10, 5000))
                 put("idle_timeout", "30m")
-                put("interrupt_exist_connections", false)
+                put("interrupt_exist_connections", rulesCfg.interruptConnectionsOnSwitch)
             })
 
             if (settings.selectionModeEnum == SelectionMode.FALLBACK) {
-                val orderedTags = profiles
-                    .sortedWith(compareBy<VpnProfile> {
-                        when {
-                            it.lastPingMs in 1..60000 -> it.lastPingMs
-                            it.lastPingMs == -1 -> 90000
-                            else -> 99999
-                        }
-                    })
+                val prioritized = LatencyProber.prioritizeAutoCandidates(filteredCandidates, rulesCfg)
+                val orderedFallback = if (rulesCfg.fallbackSortByPing) {
+                    prioritized.sortedWith(
+                        compareBy<VpnProfile>(
+                            { p -> if (rulesCfg.preferFavorites && p.favorite) 0 else 1 },
+                            { p -> if (prefTokens.isNotEmpty() && LatencyProber.matchesAnyToken(p, prefTokens)) 0 else 1 },
+                            { p ->
+                                when {
+                                    p.lastPingMs in 1..60000 -> p.lastPingMs
+                                    p.lastPingMs == -1 -> 90000
+                                    else -> 99999
+                                }
+                            }
+                        )
+                    )
+                } else {
+                    prioritized
+                }
+                val orderedTags = orderedFallback
                     .mapNotNull { profileTagById[it.id] }
                     .ifEmpty { nodeTags }
                 outbounds.put(JSONObject().apply {
                     put("type", "urltest")
                     put("tag", "fallback")
                     put("outbounds", JSONArray(orderedTags))
-                    put("url", settings.urlTestEndpoint.ifBlank { "https://www.gstatic.com/generate_204" })
-                    put("interval", "${settings.urlTestIntervalSec.coerceAtLeast(30)}s")
-                    put("tolerance", FALLBACK_TOLERANCE_MS)
+                    put("url", endpointUrl)
+                    put("interval", intervalStr)
+                    put("tolerance", rulesCfg.fallbackToleranceMs.coerceIn(50, 5000))
+                    put("interrupt_exist_connections", rulesCfg.interruptConnectionsOnSwitch)
                 })
             }
         }
 
         // WARP WireGuard endpoints (only emit when credentials exist so libbox checkConfig succeeds)
         if (warpReady) {
+            val selectedTargetTag = when {
+                !hasNodes -> null
+                settings.selectionModeEnum == SelectionMode.MANUAL && selectedProfileId != null ->
+                    profileTagById[selectedProfileId] ?: nodeTags.firstOrNull()
+                settings.selectionModeEnum == SelectionMode.FALLBACK -> "fallback"
+                else -> "auto"
+            }
             val warpDetour = when (warpMode) {
-                WarpMode.PROXY_TO_WARP -> if (hasNodes) "auto" else null
+                WarpMode.PROXY_TO_WARP -> selectedTargetTag
                 else -> null
             }
             endpoints.put(buildWarpEndpoint(settings, "warp-out", warpDetour))

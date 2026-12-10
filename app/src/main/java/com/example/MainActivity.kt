@@ -20,6 +20,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,9 +42,11 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -79,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.AppUpdateState
 import com.example.data.AuthManager
 import com.example.data.FirestoreRepository
 import com.example.data.LocalAppPrefs
@@ -384,6 +388,7 @@ private fun HasuapApp(
     val isMigratingLocal by vm.isMigratingLocal.collectAsStateWithLifecycle()
     val rootStatus by vm.rootStatus.collectAsStateWithLifecycle()
     val isRunningRootAction by vm.isRunningRootAction.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var requestedTuningTab by remember { mutableStateOf<Int?>(null) }
@@ -702,6 +707,8 @@ private fun HasuapApp(
                         user = user,
                         localPrefs = localPrefs,
                         settings = settings,
+                        profiles = profiles,
+                        isPingingAll = isPingingAll,
                         routingRules = routingRules,
                         installedApps = installedApps,
                         coreStatus = coreStatus,
@@ -714,6 +721,8 @@ private fun HasuapApp(
                         requestedSection = requestedSettingsSection,
                         onConsumeRequestedSection = { requestedSettingsSection = null },
                         onUpdateSettings = vm::updateSettings,
+                        onSaveAutoSelectSettings = vm::updateAutoSelectSettings,
+                        onPingAll = vm::pingAllProfiles,
                         onAddRule = vm::addRoutingRule,
                         onToggleRule = vm::toggleRoutingRule,
                         onDeleteRule = vm::deleteRoutingRule,
@@ -769,11 +778,82 @@ private fun HasuapApp(
                         onMigrateLocalToCloud = vm::migrateLocalDataToCloud,
                         onClearData = vm::clearAllData,
                         onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                        updateState = updateState,
+                        onCheckForUpdates = { vm.checkForUpdates(manual = true) },
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
+    }
+
+    val activeUpdatePrompt = (updateState as? AppUpdateState.UpdateAvailable)?.takeIf { !it.dialogDismissed }
+    if (activeUpdatePrompt != null) {
+        val info = activeUpdatePrompt.info
+        AlertDialog(
+            onDismissRequest = vm::dismissUpdatePrompt,
+            icon = {
+                Icon(
+                    Icons.Outlined.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(String.format(strings.updateAvailableTitle, info.latestTag))
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = String.format(
+                            strings.updateAvailableInline,
+                            info.latestTag,
+                            BuildConfig.VERSION_NAME
+                        ),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    if (info.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = info.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = strings.updateLatestTagOnlyNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = vm::dismissUpdatePrompt,
+                    modifier = Modifier.testTag("update_prompt_later_button")
+                ) {
+                    Text(strings.updateLaterButton)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetUrl = info.apkDownloadUrl ?: info.releaseUrl
+                        launchSafely {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                        }
+                        vm.dismissUpdatePrompt()
+                    },
+                    modifier = Modifier.testTag("update_prompt_download_button")
+                ) {
+                    Text(strings.updateDownloadButton)
+                }
+            }
+        )
     }
 
     if (showDashboardQrScanner) {

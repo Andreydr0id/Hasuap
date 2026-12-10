@@ -16,6 +16,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.math.BigInteger
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,7 +74,10 @@ object WarpClient {
         )
     }
 
-    suspend fun registerAccount(current: WarpConfig): Result<WarpConfig> =
+    suspend fun registerAccount(
+        current: WarpConfig,
+        proxyPort: Int? = null
+    ): Result<WarpConfig> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val keys = generateX25519KeyPair()
@@ -90,7 +95,19 @@ object WarpClient {
                     put("warp_enabled", true)
                 }
 
-                LiveLogBuffer.i("WARP", "Registering new X25519 key with Cloudflare WARP API…")
+                val useProxy = proxyPort != null && proxyPort in 1024..65535
+                val client = if (useProxy) {
+                    LiveLogBuffer.i(
+                        "WARP",
+                        "Registering new X25519 key with Cloudflare WARP API via proxy 127.0.0.1:$proxyPort…"
+                    )
+                    httpClient.newBuilder()
+                        .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort!!)))
+                        .build()
+                } else {
+                    LiveLogBuffer.i("WARP", "Registering new X25519 key with Cloudflare WARP API…")
+                    httpClient
+                }
                 val request = Request.Builder()
                     .url(REG_URL)
                     .post(bodyJson.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
@@ -98,7 +115,7 @@ object WarpClient {
                     .header("CF-Client-Version", "a-6.11-2223")
                     .build()
 
-                httpClient.newCall(request).execute().use { resp ->
+                client.newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         error("Cloudflare API HTTP ${resp.code}: ${resp.message}")
                     }

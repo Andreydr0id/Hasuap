@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.util.Log
 import com.example.core.UriParser
+import com.example.model.AutoSelectConfig
 import com.example.model.RoutingFlags
 import com.example.model.RoutingRule
 import com.example.model.Subscription
@@ -436,6 +437,7 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
         put("urlTestEndpoint", s.urlTestEndpoint)
         put("urlTestIntervalSec", s.urlTestIntervalSec)
         put("urlTestToleranceMs", s.urlTestToleranceMs)
+        put("autoSelectConfig", JSONObject(s.autoSelectConfig.toMap()))
         put("tlsConfig", JSONObject(s.tlsConfig.toMap()))
         put("warpConfig", JSONObject(s.warpConfig.toMap()))
         put("routingFlags", JSONObject(s.routingFlags.toMap()))
@@ -462,6 +464,7 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
             urlTestEndpoint = o.optString("urlTestEndpoint", "https://www.gstatic.com/generate_204"),
             urlTestIntervalSec = o.optInt("urlTestIntervalSec", 300),
             urlTestToleranceMs = o.optInt("urlTestToleranceMs", 50),
+            autoSelectConfig = AutoSelectConfig.fromMap(o.optJSONObject("autoSelectConfig")?.toKotlinMap()),
             tlsConfig = TlsTricksConfig.fromMap(o.optJSONObject("tlsConfig")?.toKotlinMap()),
             warpConfig = WarpConfig.fromMap(o.optJSONObject("warpConfig")?.toKotlinMap()),
             routingFlags = RoutingFlags.fromMap(o.optJSONObject("routingFlags")?.toKotlinMap()),

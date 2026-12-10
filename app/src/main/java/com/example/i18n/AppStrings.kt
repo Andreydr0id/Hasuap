@@ -584,6 +584,50 @@ interface AppStrings {
     val msgRootBgReset: String
     val msgRootOomApplied: String
     val msgPortSaved: String
+    // Auto-selection strategy & rules settings
+    val autoSelectSettingsTitle: String
+    val autoSelectSubtitleSummaryUrlTest: String
+    val autoSelectSubtitleSummaryFallback: String
+    val autoSelectSubtitleSummaryManual: String
+    val autoSelectPreviewTitle: String
+    val autoSelectPreviewEmpty: String
+    val autoSelectPingNow: String
+    val autoSelectStrategySection: String
+    val autoSelectUrlTestDesc: String
+    val autoSelectFallbackDesc: String
+    val autoSelectManualDesc: String
+    val autoSelectThresholdsSection: String
+    val autoSelectFallbackTolerance: String
+    val autoSelectMaxPingLabel: String
+    val autoSelectNoLimit: String
+    val autoSelectRulesSection: String
+    val autoSelectProbeOnConnectTitle: String
+    val autoSelectProbeOnConnectDesc: String
+    val autoSelectPreferFavTitle: String
+    val autoSelectPreferFavDesc: String
+    val autoSelectFallbackSortTitle: String
+    val autoSelectFallbackSortDesc: String
+    val autoSelectInterruptTitle: String
+    val autoSelectInterruptDesc: String
+    val autoSelectPreferredRegionsLabel: String
+    val autoSelectPreferredRegionsHint: String
+    val autoSelectExcludeKeywordsLabel: String
+    val autoSelectExcludeKeywordsHint: String
+    val autoSelectExcludeInfoPreset: String
+    val autoSelectSaveApply: String
+    val autoSelectResetDefaults: String
+    val autoSelectRulesApplied: String
+    // GitHub & Update Checker (latest release tag only)
+    val aboutGithubButton: String
+    val updateCheckButton: String
+    val updateChecking: String
+    val updateAvailableTitle: String
+    val updateAvailableInline: String
+    val updateDownloadButton: String
+    val updateUpToDate: String
+    val updateCheckFailed: String
+    val updateLaterButton: String
+    val updateLatestTagOnlyNote: String
 }
 
 object RussianStrings : AppStrings {
@@ -1132,6 +1176,48 @@ object RussianStrings : AppStrings {
     override val msgRootBgReset = "Фоновые права AppOps сброшены"
     override val msgRootOomApplied = "Применён приоритет памяти oom_score_adj = -900"
     override val msgPortSaved = "Порт прокси сохранён: %d"
+    override val autoSelectSettingsTitle = "Стратегия и автовыбор"
+    override val autoSelectSubtitleSummaryUrlTest = "Самый быстрый • порог %d мс • %dс"
+    override val autoSelectSubtitleSummaryFallback = "Резервирование • порог %d мс • %dс"
+    override val autoSelectSubtitleSummaryManual = "Вручную • автопереключение отключено"
+    override val autoSelectPreviewTitle = "Текущий выбор по правилам"
+    override val autoSelectPreviewEmpty = "Нет серверов для предпросмотра"
+    override val autoSelectPingNow = "Замерить"
+    override val autoSelectStrategySection = "Стратегия выбора"
+    override val autoSelectUrlTestDesc = "Автоматически держит самый быстрый узел и переключает, если другой быстрее больше чем на порог."
+    override val autoSelectFallbackDesc = "Использует основной сервер и переключается на резервный только при сбое или росте задержки выше порога."
+    override val autoSelectManualDesc = "Всегда использует выбранный вами сервер без автоматического переключения."
+    override val autoSelectThresholdsSection = "Проверка и пороги переключения"
+    override val autoSelectFallbackTolerance = "Порог автопереключения Fallback (мс)"
+    override val autoSelectMaxPingLabel = "Макс. допустимый пинг (мс, 0 = без лимита)"
+    override val autoSelectNoLimit = "Без лимита"
+    override val autoSelectRulesSection = "Правила отбора и приоритеты"
+    override val autoSelectProbeOnConnectTitle = "Автопроверка при подключении"
+    override val autoSelectProbeOnConnectDesc = "Замерять задержку перед стартом, если пинг серверов ещё не известен"
+    override val autoSelectPreferFavTitle = "Приоритет избранных серверов"
+    override val autoSelectPreferFavDesc = "Выбирать среди серверов со звёздочкой, пока хотя бы один из них доступен"
+    override val autoSelectFallbackSortTitle = "Сортировать резервы по пингу"
+    override val autoSelectFallbackSortDesc = "В режиме Fallback выстраивать узлы от минимальной задержки вместо порядка списка"
+    override val autoSelectInterruptTitle = "Сбрасывать соединения при смене"
+    override val autoSelectInterruptDesc = "Закрывать активные сокеты сразу после переключения на другой сервер (interrupt_exist_connections)"
+    override val autoSelectPreferredRegionsLabel = "Приоритетные регионы / теги"
+    override val autoSelectPreferredRegionsHint = "Через запятую: NL, DE, FI"
+    override val autoSelectExcludeKeywordsLabel = "Исключать серверы по словам"
+    override val autoSelectExcludeKeywordsHint = "Через запятую: info, expire, трафик, остаток"
+    override val autoSelectExcludeInfoPreset = "+ Служебные (info, expire, трафик)"
+    override val autoSelectSaveApply = "Сохранить и применить"
+    override val autoSelectResetDefaults = "Сбросить правила"
+    override val autoSelectRulesApplied = "Стратегия и правила автовыбора применены"
+    override val aboutGithubButton = "GitHub • Andreydr0id/Hasuap"
+    override val updateCheckButton = "Проверить обновления"
+    override val updateChecking = "Проверяем последний релиз…"
+    override val updateAvailableTitle = "Доступно обновление %s"
+    override val updateAvailableInline = "Доступен новый тег %s (установлена v%s)"
+    override val updateDownloadButton = "Открыть / Скачать"
+    override val updateUpToDate = "Установлена актуальная версия (%s)"
+    override val updateCheckFailed = "Не удалось проверить обновления"
+    override val updateLaterButton = "Позже"
+    override val updateLatestTagOnlyNote = "Проверяется только последний стабильный тег релизов GitHub."
 }
 
 object EnglishStrings : AppStrings {
@@ -1680,6 +1766,48 @@ object EnglishStrings : AppStrings {
     override val msgRootBgReset = "Background AppOps restored to default"
     override val msgRootOomApplied = "Applied oom_score_adj = -900"
     override val msgPortSaved = "Proxy port saved: %d"
+    override val autoSelectSettingsTitle = "Strategy & Auto-Select"
+    override val autoSelectSubtitleSummaryUrlTest = "Fastest • tolerance %d ms • %ds"
+    override val autoSelectSubtitleSummaryFallback = "Fallback • tolerance %d ms • %ds"
+    override val autoSelectSubtitleSummaryManual = "Manual • automatic switching disabled"
+    override val autoSelectPreviewTitle = "Matched server preview"
+    override val autoSelectPreviewEmpty = "No servers available to preview"
+    override val autoSelectPingNow = "Probe"
+    override val autoSelectStrategySection = "Selection strategy"
+    override val autoSelectUrlTestDesc = "Continuously selects the lowest-latency server and switches when another beats it by more than the tolerance."
+    override val autoSelectFallbackDesc = "Stays on the primary server and switches to a backup only when unreachable or slower past the fallback threshold."
+    override val autoSelectManualDesc = "Always uses the server you selected manually without automatic switching."
+    override val autoSelectThresholdsSection = "Probing & switch thresholds"
+    override val autoSelectFallbackTolerance = "Fallback switch threshold (ms)"
+    override val autoSelectMaxPingLabel = "Max acceptable ping (ms, 0 = unlimited)"
+    override val autoSelectNoLimit = "No limit"
+    override val autoSelectRulesSection = "Selection rules & priorities"
+    override val autoSelectProbeOnConnectTitle = "Auto-probe on connect"
+    override val autoSelectProbeOnConnectDesc = "Measure server latencies before connecting if pings are not yet known"
+    override val autoSelectPreferFavTitle = "Prefer favorite servers"
+    override val autoSelectPreferFavDesc = "Prioritize starred servers over regular ones whenever reachable"
+    override val autoSelectFallbackSortTitle = "Sort fallback list by latency"
+    override val autoSelectFallbackSortDesc = "Order Fallback candidates from fastest to slowest instead of list order"
+    override val autoSelectInterruptTitle = "Interrupt connections on switch"
+    override val autoSelectInterruptDesc = "Close existing sockets immediately when switching nodes (interrupt_exist_connections)"
+    override val autoSelectPreferredRegionsLabel = "Preferred regions / tags"
+    override val autoSelectPreferredRegionsHint = "Comma-separated: NL, DE, FI"
+    override val autoSelectExcludeKeywordsLabel = "Exclude nodes matching words"
+    override val autoSelectExcludeKeywordsHint = "Comma-separated: info, expire, traffic"
+    override val autoSelectExcludeInfoPreset = "+ Info nodes (info, expire, traffic)"
+    override val autoSelectSaveApply = "Save & Apply"
+    override val autoSelectResetDefaults = "Reset Rules"
+    override val autoSelectRulesApplied = "Auto-selection strategy and rules applied"
+    override val aboutGithubButton = "GitHub • Andreydr0id/Hasuap"
+    override val updateCheckButton = "Check for updates"
+    override val updateChecking = "Checking latest release…"
+    override val updateAvailableTitle = "Update available: %s"
+    override val updateAvailableInline = "New release tag %s available (installed v%s)"
+    override val updateDownloadButton = "Download / Open Release"
+    override val updateUpToDate = "You are on the latest version (%s)"
+    override val updateCheckFailed = "Failed to check for updates"
+    override val updateLaterButton = "Later"
+    override val updateLatestTagOnlyNote = "Checks only the latest stable GitHub release tag."
 }
 
 fun stringsFor(language: AppLanguage): AppStrings =

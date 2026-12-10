@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.system.ErrnoException
 import android.util.Base64
+import com.example.model.ProtocolType
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.vpn.SingBoxCoreBridge
@@ -513,6 +514,200 @@ object ServiceServerMatcher {
                 }
             }
         }.awaitAll()
+    }
+
+    /**
+     * Spins up a short-lived loopback HTTP proxy through the best candidate non-WARP server
+     * (using Xray-core or headless libbox) so outbound control calls such as WARP key registration
+     * can traverse a working proxy even when the main VPN tunnel is not yet connected.
+     */
+    suspend fun <T> withTemporaryProxy(
+        context: Context,
+        candidates: List<VpnProfile>,
+        settings: TunnelSettings,
+        activeProfileId: String? = null,
+        maxAttempts: Int = 3,
+        block: suspend (proxyPort: Int, node: VpnProfile) -> Result<T>
+    ): Result<T>? = withContext(Dispatchers.IO) {
+        val eligible = orderCandidates(
+            profiles = candidates.filter {
+                it.id.isNotBlank() &&
+                    it.address.isNotBlank() &&
+                    it.port in 1..65535 &&
+                    it.protocolEnum != ProtocolType.WARP
+            }.distinctBy { it.id },
+            activeProfileId = activeProfileId
+        ).take(maxAttempts)
+
+        if (eligible.isEmpty()) return@withContext null
+
+        val xrayAvailable = XrayCoreBridge.isAvailable(context)
+        var lastFailure: Result<T>? = null
+
+        for (node in eligible) {
+            currentCoroutineContext().ensureActive()
+            val attempt = if (xrayAvailable && XrayConfigCompiler.isXraySupportedProtocol(node)) {
+                runSingleXrayProxy(context, node, settings, block)
+            } else {
+                runSingleSingBoxProxy(context, node, settings, block)
+            }
+            if (attempt != null) {
+                if (attempt.isSuccess) return@withContext attempt
+                lastFailure = attempt
+            }
+        }
+        lastFailure
+    }
+
+    private suspend fun <T> runSingleXrayProxy(
+        context: Context,
+        node: VpnProfile,
+        settings: TunnelSettings,
+        block: suspend (Int, VpnProfile) -> Result<T>
+    ): Result<T>? {
+        val compiled = XrayConfigCompiler.compileHttpProbeBatch(listOf(node), settings.tlsConfig)
+            ?: return null
+        val port = compiled.portByProfileId[node.id] ?: return null
+        val bin = XrayCoreBridge.binaryFile(context)
+        if (!bin.exists()) return null
+        if (!bin.canExecute()) runCatching { bin.setExecutable(true) }
+        if (!bin.canExecute()) return null
+
+        val probeDir = File(context.applicationContext.cacheDir, "xray-probe").apply { mkdirs() }
+        val cfgFile = File(probeDir, "warp_reg_${System.nanoTime()}.json")
+        var proc: Process? = null
+        var drainThread: Thread? = null
+
+        return try {
+            cfgFile.writeText(compiled.configJson, Charsets.UTF_8)
+            proc = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath)
+                .directory(probeDir)
+                .redirectErrorStream(true)
+                .apply {
+                    environment()["XRAY_LOCATION_ASSET"] =
+                        File(context.applicationContext.filesDir, "xray").absolutePath
+                }
+                .start()
+
+            val activeProc = proc
+            drainThread = Thread({
+                runCatching {
+                    BufferedReader(InputStreamReader(activeProc.inputStream)).use { reader ->
+                        while (reader.readLine() != null) {
+                            // drain stdout/stderr to avoid pipe stalls
+                        }
+                    }
+                }
+            }, "hasuap-warp-xray-drain").apply {
+                isDaemon = true
+                start()
+            }
+
+            val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
+            var ready = false
+            while (System.currentTimeMillis() < deadline) {
+                currentCoroutineContext().ensureActive()
+                if (!activeProc.isAlive) return null
+                if (isLoopbackPortOpen(port)) {
+                    ready = true
+                    break
+                }
+                delay(50L)
+            }
+            if (!ready || !activeProc.isAlive) return null
+
+            block(port, node)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            withContext(NonCancellable) {
+                proc?.let { p ->
+                    runCatching { p.destroy() }
+                    val exited = runCatching { p.waitFor(300L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+                    if (!exited) {
+                        runCatching { p.destroyForcibly() }
+                        runCatching { p.waitFor(200L, TimeUnit.MILLISECONDS) }
+                    }
+                }
+                runCatching { drainThread?.interrupt() }
+                runCatching { cfgFile.delete() }
+            }
+        }
+    }
+
+    private suspend fun <T> runSingleSingBoxProxy(
+        context: Context,
+        node: VpnProfile,
+        settings: TunnelSettings,
+        block: suspend (Int, VpnProfile) -> Result<T>
+    ): Result<T>? {
+        val compiled = SingBoxConfigCompiler.compileProbeBatch(
+            profiles = listOf(node),
+            tlsConfig = settings.tlsConfig,
+            dnsRemote = settings.dnsRemote
+        ) ?: return null
+        val port = compiled.portByProfileId[node.id] ?: return null
+
+        var server: CommandServer? = null
+        var platform: HeadlessProbePlatformInterface? = null
+        return try {
+            val pi = HeadlessProbePlatformInterface(context.applicationContext)
+            platform = pi
+
+            SingBoxCoreBridge.withNativeLock {
+                SingBoxCoreBridge.ensureSetup(context)
+                Libbox.checkConfig(compiled.json)
+
+                val handler = object : CommandServerHandler {
+                    override fun getSystemProxyStatus(): SystemProxyStatus =
+                        SystemProxyStatus().apply { available = false; enabled = false }
+                    override fun serviceReload() = Unit
+                    override fun serviceStop() = Unit
+                    override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
+                    override fun writeDebugMessage(message: String) = Unit
+                }
+
+                val cmdServer = Libbox.newCommandServer(handler, pi)
+                server = cmdServer
+                try {
+                    cmdServer.startWithTemporaryPort()
+                    cmdServer.startOrReloadService(compiled.json, OverrideOptions())
+                } catch (t: Throwable) {
+                    server = null
+                    runCatching { cmdServer.closeService() }
+                    runCatching { cmdServer.close() }
+                    throw t
+                }
+            }
+
+            val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
+            var ready = false
+            while (System.currentTimeMillis() < deadline) {
+                currentCoroutineContext().ensureActive()
+                if (isLoopbackPortOpen(port)) {
+                    ready = true
+                    break
+                }
+                delay(50L)
+            }
+            if (!ready) return null
+
+            block(port, node)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            withContext(NonCancellable) {
+                SingBoxCoreBridge.withNativeLock {
+                    runCatching { server?.closeService() }
+                    runCatching { server?.close() }
+                }
+                runCatching { platform?.shutdown() }
+            }
+        }
     }
 
     private fun isLoopbackPortOpen(port: Int): Boolean =

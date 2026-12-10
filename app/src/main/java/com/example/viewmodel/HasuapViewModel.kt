@@ -36,15 +36,21 @@ import com.example.i18n.AppLanguage
 import com.example.i18n.stringsFor
 import com.example.model.ConnectionState
 import com.example.model.CoreEngineStatus
+import com.example.model.CustomQuickActionType
+import com.example.model.CustomQuickTile
+import com.example.model.CustomServiceTile
 import com.example.model.IncyPreset
 import com.example.model.InstalledAppInfo
 import com.example.model.Ipv6Mode
 import com.example.model.LogEntry
 import com.example.model.ProtocolType
+import com.example.model.QuickSetupTileId
 import com.example.model.RoutingRule
+import com.example.model.RuleMatchType
 import com.example.model.SelectionMode
 import com.example.model.SplitTunnelMode
 import com.example.model.Subscription
+import com.example.model.TileOrderManager
 import com.example.model.TrafficSnapshot
 import com.example.model.TunnelSettings
 import com.example.model.UiState
@@ -72,6 +78,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -374,6 +381,33 @@ class HasuapViewModel(
                 repository.ensureUserDocument()
                 _hasLocalDataToMigrate.value = localVault.reloadFromDisk().hasData
             }
+        }
+        safeLaunch {
+            localPrefs.map { it.customServiceTiles }
+                .distinctUntilChanged()
+                .collect { customTiles ->
+                    syncCustomServiceResults(customTiles)
+                }
+        }
+    }
+
+    private fun syncCustomServiceResults(customTiles: List<CustomServiceTile>) {
+        val desiredTargets = ServiceReachabilityChecker.targets +
+            customTiles.mapNotNull { it.toServiceTarget() }
+        _serviceCheckState.update { state ->
+            val prevById = state.results.associateBy { it.target.id }
+            val nextResults = desiredTargets.map { target ->
+                val prev = prevById[target.id]
+                if (prev != null &&
+                    prev.target.url == target.url &&
+                    prev.target.rule == target.rule
+                ) {
+                    prev.copy(target = target)
+                } else {
+                    ServiceCheckResult(target = target)
+                }
+            }
+            state.copy(results = nextResults)
         }
     }
 
@@ -846,17 +880,29 @@ class HasuapViewModel(
         val canTunnel = connectionState.value == ConnectionState.CONNECTED &&
             HasuapVpnService.mixedProxyActive.value
         val useTunnel = canTunnel && _serviceCheckState.value.preferTunnel
+        val activeIds = localPrefs.value.effectiveServiceTileIds().toSet()
+        val allTargets = localPrefs.value.allServiceTargets()
+        val targetsToProbe = if (activeIds.isNotEmpty()) {
+            allTargets.filter { it.id in activeIds }
+        } else {
+            allTargets
+        }
+        val probeIdSet = targetsToProbe.map { it.id }.toSet()
 
         _serviceCheckState.update { state ->
             state.copy(
                 isRunning = true,
                 lastRunViaTunnel = useTunnel,
-                results = ServiceReachabilityChecker.targets.map { target ->
-                    ServiceCheckResult(
-                        target = target,
-                        status = ServiceCheckStatus.CHECKING,
-                        viaTunnel = useTunnel
-                    )
+                results = state.results.map { existing ->
+                    if (existing.target.id in probeIdSet) {
+                        ServiceCheckResult(
+                            target = existing.target,
+                            status = ServiceCheckStatus.CHECKING,
+                            viaTunnel = useTunnel
+                        )
+                    } else {
+                        existing
+                    }
                 }
             )
         }
@@ -865,7 +911,8 @@ class HasuapViewModel(
             try {
                 val results = ServiceReachabilityChecker.checkAll(
                     useTunnelProxy = useTunnel,
-                    proxyPort = HasuapVpnService.activeMixedPort.value
+                    proxyPort = HasuapVpnService.activeMixedPort.value,
+                    targetList = targetsToProbe
                 ) { item ->
                     _serviceCheckState.update { state ->
                         state.copy(
@@ -897,7 +944,7 @@ class HasuapViewModel(
     }
 
     fun checkSingleService(serviceId: String) {
-        val target = ServiceReachabilityChecker.targets.firstOrNull { it.id == serviceId } ?: return
+        val target = localPrefs.value.allServiceTargets().firstOrNull { it.id == serviceId } ?: return
         val currentItem = _serviceCheckState.value.results.firstOrNull { it.target.id == serviceId }
         if (currentItem?.status == ServiceCheckStatus.CHECKING) return
 
@@ -962,8 +1009,9 @@ class HasuapViewModel(
 
     fun openServicePicker(initialServiceId: String? = null, autoStart: Boolean = false) {
         val current = _servicePickerState.value
+        val allTargets = localPrefs.value.allServiceTargets()
         val resolvedTarget = initialServiceId?.let { id ->
-            ServiceReachabilityChecker.targets.firstOrNull { it.id == id }
+            allTargets.firstOrNull { it.id == id }
         }
         val targetChanged = resolvedTarget != null && resolvedTarget.id != current.selectedTargetId
         if (targetChanged) {
@@ -997,7 +1045,7 @@ class HasuapViewModel(
         val current = _servicePickerState.value
         if (current.selectedTargetId == serviceId) return
         stopServiceServerMatch()
-        val preset = ServiceReachabilityChecker.targets.firstOrNull { it.id == serviceId }
+        val preset = localPrefs.value.allServiceTargets().firstOrNull { it.id == serviceId }
         _servicePickerState.update { state ->
             state.copy(
                 selectedTargetId = serviceId,
@@ -1084,7 +1132,7 @@ class HasuapViewModel(
             }
             parsed
         } else {
-            ServiceReachabilityChecker.targets.firstOrNull { it.id == state.selectedTargetId }
+            localPrefs.value.allServiceTargets().firstOrNull { it.id == state.selectedTargetId }
                 ?: ServiceReachabilityChecker.targets.first()
         }
 
@@ -1921,6 +1969,254 @@ class HasuapViewModel(
                     )
                 }
                 .onFailure { emitMessage(it.localizedMessage ?: "Error clearing data") }
+        }
+    }
+
+    fun toggleQuickSetupTile(
+        tileId: QuickSetupTileId,
+        onRequestVpnPermission: (Intent) -> Unit
+    ) {
+        when (tileId) {
+            QuickSetupTileId.TLS_FRAGMENT -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    tlsConfig = it.tlsConfig.copy(fragmentEnabled = !it.tlsConfig.fragmentEnabled)
+                )
+            }
+            QuickSetupTileId.WARP_DETOUR -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    warpConfig = it.warpConfig.copy(enabled = !it.warpConfig.enabled)
+                )
+            }
+            QuickSetupTileId.AD_BLOCK -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    routingFlags = it.routingFlags.copy(blockAds = !it.routingFlags.blockAds)
+                )
+            }
+            QuickSetupTileId.BYPASS_LAN -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    routingFlags = it.routingFlags.copy(bypassLan = !it.routingFlags.bypassLan)
+                )
+            }
+            QuickSetupTileId.BYPASS_REGION -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    routingFlags = it.routingFlags.copy(bypassRegion = !it.routingFlags.bypassRegion)
+                )
+            }
+            QuickSetupTileId.BLOCK_QUIC -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    routingFlags = it.routingFlags.copy(blockQuic = !it.routingFlags.blockQuic)
+                )
+            }
+            QuickSetupTileId.GLOBAL_PROXY -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    routingFlags = it.routingFlags.copy(globalProxy = !it.routingFlags.globalProxy)
+                )
+            }
+            QuickSetupTileId.FAKE_IP -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    fakeIp = !it.fakeIp
+                )
+            }
+            QuickSetupTileId.MUX -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    tlsConfig = it.tlsConfig.copy(muxEnabled = !it.tlsConfig.muxEnabled)
+                )
+            }
+            QuickSetupTileId.MIXED_CASE_SNI -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    tlsConfig = it.tlsConfig.copy(mixedCaseSni = !it.tlsConfig.mixedCaseSni)
+                )
+            }
+            QuickSetupTileId.RECORD_FRAGMENT -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    tlsConfig = it.tlsConfig.copy(recordFragmentEnabled = !it.tlsConfig.recordFragmentEnabled)
+                )
+            }
+            QuickSetupTileId.TLS_PADDING -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    tlsConfig = it.tlsConfig.copy(paddingEnabled = !it.tlsConfig.paddingEnabled)
+                )
+            }
+            QuickSetupTileId.ECH -> updateSettings {
+                it.copy(
+                    activePreset = IncyPreset.CUSTOM.key,
+                    tlsConfig = it.tlsConfig.copy(echEnabled = !it.tlsConfig.echEnabled)
+                )
+            }
+            QuickSetupTileId.TUNNEL_MODE -> {
+                val nextMode = if (localPrefs.value.stealth.tunnelMode == TunnelMode.TUN) {
+                    TunnelMode.PROXY
+                } else {
+                    TunnelMode.TUN
+                }
+                setTunnelMode(nextMode, onRequestVpnPermission)
+            }
+            QuickSetupTileId.DISCREET_NOTIF -> {
+                updateStealthKeepAlive(
+                    transform = { it.copy(discreetNotification = !it.discreetNotification) },
+                    onRequestVpnPermission = onRequestVpnPermission
+                )
+            }
+        }
+    }
+
+    fun toggleQuickTileById(
+        tileId: String,
+        onRequestVpnPermission: (Intent) -> Unit
+    ) {
+        val builtIn = QuickSetupTileId.fromId(tileId)
+        if (builtIn != null) {
+            toggleQuickSetupTile(builtIn, onRequestVpnPermission)
+            return
+        }
+        val custom = localPrefs.value.customQuickTiles.firstOrNull { it.id == tileId } ?: return
+        when (custom.actionType) {
+            CustomQuickActionType.SWITCH_PROFILE -> {
+                val targetProfile = profiles.value.firstOrNull { it.id == custom.targetValue }
+                if (targetProfile != null) {
+                    selectProfile(targetProfile)
+                } else {
+                    emitMessage(currentStrings().tilesCustomTargetMissing)
+                }
+            }
+            CustomQuickActionType.APPLY_PRESET -> {
+                val preset = IncyPreset.fromKey(custom.targetValue)
+                applyIncyPreset(preset)
+            }
+            CustomQuickActionType.TOGGLE_RULE -> {
+                val rule = routingRules.value.firstOrNull { it.id == custom.targetValue }
+                if (rule != null) {
+                    toggleRoutingRule(rule)
+                } else {
+                    emitMessage(currentStrings().tilesCustomTargetMissing)
+                }
+            }
+            CustomQuickActionType.SET_SELECTION_MODE -> {
+                val mode = SelectionMode.entries.firstOrNull { it.key == custom.targetValue }
+                if (mode != null) {
+                    setSelectionMode(mode)
+                } else {
+                    emitMessage(currentStrings().tilesCustomTargetMissing)
+                }
+            }
+            CustomQuickActionType.SET_CORE_ENGINE -> {
+                val engine = CoreEnginePreference.fromKey(custom.targetValue)
+                setCoreEngine(engine)
+            }
+        }
+    }
+
+    fun saveQuickSetupTiles(ids: List<String>) {
+        safeLaunch {
+            val customIds = localPrefs.value.customQuickTiles.map { it.id }.toSet()
+            prefsRepo.setQuickSetupTiles(TileOrderManager.sanitizeQuickSetupIds(ids, customIds))
+        }
+    }
+
+    fun resetQuickSetupTiles() {
+        safeLaunch {
+            prefsRepo.setQuickSetupTiles(null)
+            emitMessage(currentStrings().tilesResetDone)
+        }
+    }
+
+    fun saveServiceTiles(ids: List<String>) {
+        safeLaunch {
+            val customIds = localPrefs.value.customServiceTiles.mapNotNull { it.toServiceTarget()?.id }.toSet()
+            prefsRepo.setServiceCheckTiles(TileOrderManager.sanitizeServiceIds(ids, customIds))
+        }
+    }
+
+    fun resetServiceTiles() {
+        safeLaunch {
+            prefsRepo.setServiceCheckTiles(null)
+            emitMessage(currentStrings().tilesResetDone)
+        }
+    }
+
+    fun saveCustomQuickTile(tile: CustomQuickTile, pinToActive: Boolean = true) {
+        safeLaunch {
+            prefsRepo.upsertCustomQuickTile(tile, pinToActive)
+            emitMessage(currentStrings().tilesCustomSaved)
+        }
+    }
+
+    fun saveCustomQuickRuleTile(
+        existingTileId: String?,
+        title: String,
+        domainPattern: String,
+        actionKey: String,
+        iconKey: String,
+        accentTertiary: Boolean
+    ) {
+        safeLaunch {
+            val cleanPattern = domainPattern.trim().removePrefix("https://").removePrefix("http://")
+                .substringBefore('/').trim()
+            if (cleanPattern.isEmpty()) {
+                emitMessage(currentStrings().msgValidationError)
+                return@safeLaunch
+            }
+            val cleanTitle = title.trim().ifBlank { cleanPattern }.take(40)
+            val rule = RoutingRule(
+                label = cleanTitle,
+                matchType = RuleMatchType.DOMAIN_SUFFIX.key,
+                pattern = cleanPattern,
+                action = actionKey,
+                enabled = true
+            )
+            repository.addRoutingRule(rule)
+                .onSuccess { ruleId ->
+                    val tile = CustomQuickTile(
+                        id = existingTileId ?: TileOrderManager.newCustomQuickId(),
+                        title = cleanTitle,
+                        actionType = CustomQuickActionType.TOGGLE_RULE,
+                        targetValue = ruleId,
+                        iconKey = iconKey,
+                        accentTertiary = accentTertiary
+                    )
+                    prefsRepo.upsertCustomQuickTile(tile, pinToActive = existingTileId == null)
+                    emitMessage(currentStrings().tilesCustomSaved)
+                }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: currentStrings().msgValidationError)
+                }
+        }
+    }
+
+    fun deleteCustomQuickTile(tileId: String) {
+        safeLaunch {
+            prefsRepo.deleteCustomQuickTile(tileId)
+            emitMessage(currentStrings().tilesCustomDeleted)
+        }
+    }
+
+    fun saveCustomServiceTile(tile: CustomServiceTile, pinToActive: Boolean = true) {
+        safeLaunch {
+            if (tile.toServiceTarget() == null) {
+                emitMessage(currentStrings().servicePickerCustomInvalid)
+                return@safeLaunch
+            }
+            prefsRepo.upsertCustomServiceTile(tile, pinToActive)
+            emitMessage(currentStrings().tilesCustomSaved)
+        }
+    }
+
+    fun deleteCustomServiceTile(tileId: String) {
+        safeLaunch {
+            prefsRepo.deleteCustomServiceTile(tileId)
+            emitMessage(currentStrings().tilesCustomDeleted)
         }
     }
 

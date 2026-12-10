@@ -87,6 +87,7 @@ import com.example.core.ServerServiceMatchResult
 import com.example.core.ServiceFailReason
 import com.example.core.ServiceReachabilityChecker
 import com.example.i18n.LocalStrings
+import com.example.model.CustomServiceTile
 import com.example.model.Subscription
 import com.example.model.VpnProfile
 import com.example.ui.theme.LocalSemanticColors
@@ -99,6 +100,7 @@ fun ServiceServerPickerSheet(
     state: ServicePickerUiState,
     profiles: List<VpnProfile>,
     subscriptions: List<Subscription>,
+    customServiceTiles: List<CustomServiceTile> = emptyList(),
     activeProfileId: String?,
     isConnected: Boolean,
     onDismiss: () -> Unit,
@@ -131,6 +133,11 @@ fun ServiceServerPickerSheet(
     }
 
     val isCustomSelected = state.selectedTargetId == ServiceReachabilityChecker.CUSTOM_TARGET_ID
+    val customTargets = remember(customServiceTiles) {
+        customServiceTiles.mapNotNull { tile ->
+            tile.toServiceTarget()?.let { it to tile.iconKey }
+        }
+    }
     val favoriteCount = remember(profiles) { profiles.count { it.favorite } }
     val activeSubs = remember(subscriptions, profiles) {
         subscriptions.filter { sub -> profiles.any { it.subscriptionId == sub.id } }
@@ -243,6 +250,31 @@ fun ServiceServerPickerSheet(
                     },
                     modifier = Modifier.testTag("service_picker_chip_custom")
                 )
+                customTargets.forEach { (target, iconKey) ->
+                    val selected = state.selectedTargetId == target.id
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectTarget(target.id)
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = iconForCustomKey(iconKey),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = target.name,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        modifier = Modifier.testTag("service_picker_chip_${target.id}")
+                    )
+                }
                 ServiceReachabilityChecker.targets.forEach { target ->
                     val selected = state.selectedTargetId == target.id
                     FilterChip(

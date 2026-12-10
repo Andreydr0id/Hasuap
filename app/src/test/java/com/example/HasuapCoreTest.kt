@@ -15,14 +15,20 @@ import com.example.core.UriParser
 import com.example.core.WarpClient
 import com.example.core.XrayConfigCompiler
 import com.example.data.LocalVaultRepository
+import com.example.model.CustomQuickActionType
+import com.example.model.CustomQuickTile
+import com.example.model.CustomServiceTile
+import com.example.model.CustomTileIcon
 import com.example.model.IncyPreset
 import com.example.model.ProtocolType
+import com.example.model.QuickSetupTileId
 import com.example.model.RoutingRule
 import com.example.model.RuleAction
 import com.example.model.RuleMatchType
 import com.example.model.SecurityMode
 import com.example.model.SelectionMode
 import com.example.model.SplitTunnelMode
+import com.example.model.TileOrderManager
 import com.example.model.TlsTricksConfig
 import com.example.model.TransportType
 import com.example.model.TunnelSettings
@@ -672,5 +678,117 @@ class HasuapCoreTest {
         SingBoxCoreBridge.clearRuntimeCache(ctx)
         assertFalse(cacheDb.exists())
         activeCfg.delete()
+    }
+
+    @Test
+    fun `TileOrderManager sanitizes custom orders distinguishes default vs empty and computes complements`() {
+        // Null means uncustomized -> falls back to defaults
+        assertNull(TileOrderManager.decodeTileCsv(null))
+        assertEquals(TileOrderManager.DEFAULT_QUICK_SETUP_IDS, TileOrderManager.sanitizeQuickSetupIds(null))
+        assertEquals(TileOrderManager.DEFAULT_SERVICE_IDS, TileOrderManager.sanitizeServiceIds(null))
+
+        // Empty string preserves user's explicit choice to hide all tiles
+        val decodedEmpty = TileOrderManager.decodeTileCsv("")
+        assertNotNull(decodedEmpty)
+        assertTrue(decodedEmpty!!.isEmpty())
+        assertTrue(TileOrderManager.sanitizeQuickSetupIds(decodedEmpty).isEmpty())
+
+        // Sanitizes unknown/duplicate IDs while preserving user order
+        val customQuick = TileOrderManager.sanitizeQuickSetupIds(
+            listOf("fake_ip", "unknown_tile", "warp", "fake_ip", "ech")
+        )
+        assertEquals(listOf("fake_ip", "warp", "ech"), customQuick)
+        val availableQuick = TileOrderManager.availableQuickSetupTiles(customQuick).map { it.id }
+        assertFalse("fake_ip" in availableQuick)
+        assertTrue(QuickSetupTileId.TLS_FRAGMENT.id in availableQuick)
+
+        val customServices = TileOrderManager.sanitizeServiceIds(
+            listOf("signal", "bogus", "telegram", "signal", "spotify")
+        )
+        assertEquals(listOf("signal", "telegram", "spotify"), customServices)
+        val availableServices = TileOrderManager.availableServiceTargets(customServices).map { it.id }
+        assertFalse("signal" in availableServices)
+        assertTrue("youtube" in availableServices)
+
+        // Reorder bounds & swaps
+        val reordered = TileOrderManager.reorderList(listOf("a", "b", "c", "d"), 0, 2)
+        assertEquals(listOf("b", "c", "a", "d"), reordered)
+        assertEquals(listOf("a", "b"), TileOrderManager.reorderList(listOf("a", "b"), -1, 1))
+
+        val encoded = TileOrderManager.encodeTileCsv(listOf("telegram", "signal", "telegram"))
+        assertEquals("telegram,signal", encoded)
+        assertEquals(listOf("telegram", "signal"), TileOrderManager.decodeTileCsv(encoded))
+    }
+
+    @Test
+    fun `CustomQuickTile and CustomServiceTile roundtrip JSON validate URLs and integrate with TileOrderManager`() {
+        val quick1 = CustomQuickTile(
+            id = "cq_de1",
+            title = "DE Node",
+            actionType = CustomQuickActionType.SWITCH_PROFILE,
+            targetValue = "node_de_1",
+            iconKey = CustomTileIcon.PUBLIC.key,
+            accentTertiary = true
+        )
+        val quick2 = CustomQuickTile(
+            id = "cq_dpi",
+            title = "Anti-DPI",
+            actionType = CustomQuickActionType.APPLY_PRESET,
+            targetValue = IncyPreset.ANTI_DPI.key,
+            iconKey = CustomTileIcon.SHIELD.key
+        )
+        val encodedQuick = TileOrderManager.encodeCustomQuickTiles(listOf(quick1, quick2))
+        val decodedQuick = TileOrderManager.decodeCustomQuickTiles(encodedQuick)
+        assertEquals(listOf(quick1, quick2), decodedQuick)
+
+        // Resilient against malformed JSON or invalid items
+        assertTrue(TileOrderManager.decodeCustomQuickTiles("{not-json").isEmpty())
+        val mixedQuick = TileOrderManager.decodeCustomQuickTiles(
+            """[{"id":"cq_ok","title":"Fast","actionType":"selection_mode","targetValue":"urltest"},{"id":"","title":"Bad","actionType":"apply_preset","targetValue":"x"},{"id":"cq_bad","title":"BadAct","actionType":"unknown","targetValue":"y"}]"""
+        )
+        assertEquals(1, mixedQuick.size)
+        assertEquals("cq_ok", mixedQuick.first().id)
+
+        // Custom service tiles validate public domains and reject localhost / private IPs
+        val validSvc = CustomServiceTile(
+            id = "cs_reddit",
+            name = "Reddit",
+            url = "reddit.com",
+            iconKey = CustomTileIcon.CHAT.key,
+            rule = ProbeRule.STRICT_GEO
+        )
+        val privateSvc = CustomServiceTile(
+            id = "cs_lan",
+            name = "Router",
+            url = "http://192.168.1.1/"
+        )
+        assertNotNull(validSvc.toServiceTarget())
+        assertEquals("https://reddit.com/", validSvc.toServiceTarget()!!.url)
+        assertEquals(ProbeRule.STRICT_GEO, validSvc.toServiceTarget()!!.rule)
+        assertNull(privateSvc.toServiceTarget())
+
+        val encodedSvc = TileOrderManager.encodeCustomServiceTiles(listOf(validSvc, privateSvc))
+        val decodedSvc = TileOrderManager.decodeCustomServiceTiles(encodedSvc)
+        assertEquals(1, decodedSvc.size)
+        assertEquals("cs_reddit", decodedSvc.first().id)
+        assertEquals("https://reddit.com/", decodedSvc.first().url)
+        assertEquals(ProbeRule.STRICT_GEO, decodedSvc.first().rule)
+
+        // TileOrderManager preserves active custom IDs and exposes hidden custom tiles
+        val activeQuick = TileOrderManager.sanitizeQuickSetupIds(
+            raw = listOf("cq_de1", "warp", "cq_deleted"),
+            customQuickIds = decodedQuick.map { it.id }.toSet()
+        )
+        assertEquals(listOf("cq_de1", "warp"), activeQuick)
+        val hiddenCustomQuick = TileOrderManager.availableCustomQuickTiles(activeQuick, decodedQuick)
+        assertEquals(listOf(quick2), hiddenCustomQuick)
+
+        val activeSvc = TileOrderManager.sanitizeServiceIds(
+            raw = listOf("youtube", "cs_reddit", "cs_gone"),
+            customServiceIds = decodedSvc.map { it.id }.toSet()
+        )
+        assertEquals(listOf("youtube", "cs_reddit"), activeSvc)
+        assertFalse("cs_reddit" in TileOrderManager.availableServiceTargets(activeSvc, decodedSvc).map { it.id })
+        assertTrue("cs_reddit" in TileOrderManager.availableServiceTargets(listOf("youtube"), decodedSvc).map { it.id })
     }
 }

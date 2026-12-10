@@ -94,6 +94,8 @@ import com.example.ui.QrScannerDialog
 import com.example.ui.ServiceServerPickerSheet
 import com.example.ui.SettingsScreen
 import com.example.ui.SettingsSection
+import com.example.ui.TileEditorSheet
+import com.example.ui.TileEditorTab
 import com.example.ui.TuningScreen
 import com.example.ui.theme.HasuapTheme
 import com.example.viewmodel.HasuapViewModel
@@ -388,6 +390,7 @@ private fun HasuapApp(
     var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showDashboardQrScanner by remember { mutableStateOf(false) }
+    var tileEditorTab by remember { mutableStateOf<TileEditorTab?>(null) }
 
     BackHandler(enabled = selectedTab != 0) {
         selectedTab = 0
@@ -588,13 +591,20 @@ private fun HasuapApp(
                         activeProfile = activeProfile,
                         profiles = profiles,
                         subscriptions = subscriptions,
+                        routingRules = routingRules,
                         pingingIds = pingingIds,
                         activePingState = activePingState,
                         serviceCheckState = serviceCheckState,
                         mixedProxyActive = mixedProxyActive,
                         tunnelMode = localPrefs.stealth.tunnelMode,
                         proxyPort = localPrefs.stealth.sanitizedPort,
+                        coreEngine = localPrefs.coreEngine,
                         settings = settings,
+                        activeQuickTileIds = localPrefs.effectiveQuickSetupTileIds(),
+                        activeServiceTileIds = localPrefs.effectiveServiceTileIds(),
+                        customQuickTiles = localPrefs.customQuickTiles,
+                        customServiceTiles = localPrefs.customServiceTiles,
+                        discreetNotification = localPrefs.stealth.discreetNotification,
                         isCloudMode = isCloudMode,
                         isPingingAll = isPingingAll,
                         onToggleConnect = triggerConnect,
@@ -623,38 +633,12 @@ private fun HasuapApp(
                             requestedSettingsSection = SettingsSection.ACCOUNT
                             selectedTab = 3
                         },
-                        onToggleTlsFragment = {
-                            vm.updateSettings {
-                                it.copy(
-                                    activePreset = IncyPreset.CUSTOM.key,
-                                    tlsConfig = it.tlsConfig.copy(fragmentEnabled = !it.tlsConfig.fragmentEnabled)
-                                )
+                        onToggleQuickTileId = { tileId ->
+                            vm.toggleQuickTileById(tileId) { intent ->
+                                launchSafely { vpnPermissionLauncher.launch(intent) }
                             }
                         },
-                        onToggleWarp = {
-                            vm.updateSettings {
-                                it.copy(
-                                    activePreset = IncyPreset.CUSTOM.key,
-                                    warpConfig = it.warpConfig.copy(enabled = !it.warpConfig.enabled)
-                                )
-                            }
-                        },
-                        onToggleAdBlock = {
-                            vm.updateSettings {
-                                it.copy(
-                                    activePreset = IncyPreset.CUSTOM.key,
-                                    routingFlags = it.routingFlags.copy(blockAds = !it.routingFlags.blockAds)
-                                )
-                            }
-                        },
-                        onToggleBypassLan = {
-                            vm.updateSettings {
-                                it.copy(
-                                    activePreset = IncyPreset.CUSTOM.key,
-                                    routingFlags = it.routingFlags.copy(bypassLan = !it.routingFlags.bypassLan)
-                                )
-                            }
-                        },
+                        onOpenTileEditor = { tab -> tileEditorTab = tab },
                         onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                         modifier = Modifier.weight(1f)
                     )
@@ -807,6 +791,7 @@ private fun HasuapApp(
         state = servicePickerState,
         profiles = profiles,
         subscriptions = subscriptions,
+        customServiceTiles = localPrefs.customServiceTiles,
         activeProfileId = activeProfile?.id,
         isConnected = connectionState == ConnectionState.CONNECTED,
         onDismiss = vm::closeServicePicker,
@@ -820,5 +805,31 @@ private fun HasuapApp(
                 launchSafely { vpnPermissionLauncher.launch(intent) }
             }
         }
+    )
+
+    TileEditorSheet(
+        isOpen = tileEditorTab != null,
+        initialTab = tileEditorTab ?: TileEditorTab.QUICK_SETUP,
+        activeQuickTileIds = localPrefs.effectiveQuickSetupTileIds(),
+        activeServiceTileIds = localPrefs.effectiveServiceTileIds(),
+        customQuickTiles = localPrefs.customQuickTiles,
+        customServiceTiles = localPrefs.customServiceTiles,
+        settings = settings,
+        tunnelMode = localPrefs.stealth.tunnelMode,
+        discreetNotification = localPrefs.stealth.discreetNotification,
+        coreEngine = localPrefs.coreEngine,
+        activeProfile = activeProfile,
+        profiles = profiles,
+        routingRules = routingRules,
+        onDismiss = { tileEditorTab = null },
+        onSaveQuickTiles = vm::saveQuickSetupTiles,
+        onResetQuickTiles = vm::resetQuickSetupTiles,
+        onSaveServiceTiles = vm::saveServiceTiles,
+        onResetServiceTiles = vm::resetServiceTiles,
+        onSaveCustomQuickTile = vm::saveCustomQuickTile,
+        onSaveCustomRuleTile = vm::saveCustomQuickRuleTile,
+        onDeleteCustomQuickTile = vm::deleteCustomQuickTile,
+        onSaveCustomServiceTile = vm::saveCustomServiceTile,
+        onDeleteCustomServiceTile = vm::deleteCustomServiceTile
     )
 }

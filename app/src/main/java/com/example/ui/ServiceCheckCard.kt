@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -54,8 +55,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -85,6 +88,7 @@ import com.example.core.ServiceCheckResult
 import com.example.core.ServiceCheckStatus
 import com.example.core.ServiceFailReason
 import com.example.i18n.LocalStrings
+import com.example.model.CustomServiceTile
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoTextStyle
 import com.example.viewmodel.ServiceCheckUiState
@@ -92,6 +96,8 @@ import com.example.viewmodel.ServiceCheckUiState
 @Composable
 fun ServiceCheckCard(
     state: ServiceCheckUiState,
+    activeTileIds: List<String>,
+    customServiceTiles: List<CustomServiceTile> = emptyList(),
     canUseTunnelProxy: Boolean,
     hasServers: Boolean,
     onCheckAll: () -> Unit,
@@ -99,6 +105,7 @@ fun ServiceCheckCard(
     onCheckSingle: (String) -> Unit,
     onPreferTunnelChange: (Boolean) -> Unit,
     onFindBestServer: (serviceId: String?, autoStart: Boolean) -> Unit,
+    onEditTiles: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
@@ -106,9 +113,36 @@ fun ServiceCheckCard(
     val haptic = LocalHapticFeedback.current
     var showAllServices by remember { mutableStateOf(false) }
 
-    val primaryItems = remember(state.results) { state.results.filter { it.target.isPrimary } }
-    val extraItems = remember(state.results) { state.results.filter { !it.target.isPrimary } }
-    val visibleItems = if (showAllServices) state.results else primaryItems
+    val customIconById = remember(customServiceTiles) {
+        customServiceTiles.associate { it.id to it.iconKey }
+    }
+    val resultsById = remember(state.results) { state.results.associateBy { it.target.id } }
+    val primaryItems = remember(resultsById, activeTileIds) {
+        activeTileIds.mapNotNull { resultsById[it] }
+    }
+    val activeIdSet = remember(activeTileIds) { activeTileIds.toSet() }
+    val extraItems = remember(state.results, activeIdSet) {
+        state.results.filter { it.target.id !in activeIdSet }
+    }
+    val visibleItems = if (showAllServices) primaryItems + extraItems else primaryItems
+    val checkScopeItems = primaryItems.ifEmpty { state.results }
+    val scopeDoneCount = remember(checkScopeItems) {
+        checkScopeItems.count {
+            it.status == ServiceCheckStatus.AVAILABLE ||
+                it.status == ServiceCheckStatus.GEO_BLOCKED ||
+                it.status == ServiceCheckStatus.BLOCKED
+        }
+    }
+    val scopeOkCount = remember(checkScopeItems) {
+        checkScopeItems.count { it.status == ServiceCheckStatus.AVAILABLE }
+    }
+    val scopeGeoCount = remember(checkScopeItems) {
+        checkScopeItems.count { it.status == ServiceCheckStatus.GEO_BLOCKED }
+    }
+    val scopeBlockedCount = remember(checkScopeItems) {
+        checkScopeItems.count { it.status == ServiceCheckStatus.BLOCKED }
+    }
+    val scopeHasResults = scopeDoneCount > 0
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (showAllServices) 180f else 0f,
@@ -134,41 +168,64 @@ fun ServiceCheckCard(
             SectionTitle(
                 title = strings.serviceCheckTitle,
                 trailing = {
-                    FilledTonalButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (state.isRunning) onStopCheck() else onCheckAll()
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("service_check_run_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (state.isRunning) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onEditTiles()
+                            },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("service_check_edit_button")
+                        ) {
                             Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = strings.serviceCheckStop,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = strings.tilesEditButton,
+                                modifier = Modifier.size(17.dp)
                             )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "${state.completedCount}/${state.results.size}",
-                                style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Radar,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = strings.serviceCheckRun,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (state.isRunning) onStopCheck() else onCheckAll()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("service_check_run_button")
+                        ) {
+                            if (state.isRunning) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = strings.serviceCheckStop,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "$scopeDoneCount/${checkScopeItems.size}",
+                                    style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Radar,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = strings.serviceCheckRun,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -227,14 +284,14 @@ fun ServiceCheckCard(
                     )
                 }
 
-                if (state.hasResults && canUseTunnelProxy) {
+                if (scopeHasResults && canUseTunnelProxy) {
                     val runLabel = if (state.lastRunViaTunnel == true) {
                         strings.serviceCheckModeTunnel
                     } else {
                         strings.serviceCheckModeDirect
                     }
                     Text(
-                        text = "${state.availableCount}/${state.results.size} • $runLabel",
+                        text = "$scopeOkCount/${checkScopeItems.size} • $runLabel",
                         style = MonoTextStyle.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -251,8 +308,8 @@ fun ServiceCheckCard(
                 exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
             ) {
                 val progress by animateFloatAsState(
-                    targetValue = if (state.results.isNotEmpty()) {
-                        state.completedCount.toFloat() / state.results.size.toFloat()
+                    targetValue = if (checkScopeItems.isNotEmpty()) {
+                        scopeDoneCount.toFloat() / checkScopeItems.size.toFloat()
                     } else 0f,
                     animationSpec = tween(220),
                     label = "service_scan_progress"
@@ -269,7 +326,7 @@ fun ServiceCheckCard(
 
             // Compact color-coded summary strip once at least one service finished
             AnimatedVisibility(
-                visible = state.hasResults,
+                visible = scopeHasResults,
                 enter = expandVertically(tween(200)) + fadeIn(tween(160)),
                 exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
             ) {
@@ -280,19 +337,19 @@ fun ServiceCheckCard(
                 ) {
                     SummaryStatPill(
                         label = strings.serviceCheckOk,
-                        count = state.availableCount,
+                        count = scopeOkCount,
                         color = semantic.pingFast,
                         modifier = Modifier.weight(1f)
                     )
                     SummaryStatPill(
                         label = strings.serviceCheckGeo,
-                        count = state.geoBlockedCount,
+                        count = scopeGeoCount,
                         color = semantic.pingMedium,
                         modifier = Modifier.weight(1f)
                     )
                     SummaryStatPill(
                         label = strings.serviceCheckBlocked,
-                        count = state.blockedCount,
+                        count = scopeBlockedCount,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f)
                     )
@@ -300,35 +357,53 @@ fun ServiceCheckCard(
             }
 
             // Adaptive 2-col (phone) / 3-col (tablet) grid of tappable service status tiles
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val columns = if (maxWidth >= 520.dp) 3 else 2
-                val rows = remember(visibleItems, columns) { visibleItems.chunked(columns) }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { item ->
-                                ServiceStatusTile(
-                                    result = item,
-                                    showFindButton = hasServers && (
-                                        item.status == ServiceCheckStatus.GEO_BLOCKED ||
-                                            item.status == ServiceCheckStatus.BLOCKED
-                                        ),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onCheckSingle(item.target.id)
-                                    },
-                                    onFindServer = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onFindBestServer(item.target.id, true)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            repeat(columns - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+            if (visibleItems.isEmpty()) {
+                Surface(
+                    onClick = onEditTiles,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = strings.tilesServiceEmptyHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val columns = if (maxWidth >= 520.dp) 3 else 2
+                    val rows = remember(visibleItems, columns) { visibleItems.chunked(columns) }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowItems.forEach { item ->
+                                    ServiceStatusTile(
+                                        result = item,
+                                        customIconKey = customIconById[item.target.id],
+                                        showFindButton = hasServers && (
+                                            item.status == ServiceCheckStatus.GEO_BLOCKED ||
+                                                item.status == ServiceCheckStatus.BLOCKED
+                                            ),
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onCheckSingle(item.target.id)
+                                        },
+                                        onFindServer = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onFindBestServer(item.target.id, true)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(columns - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -444,6 +519,7 @@ private fun SummaryStatPill(
 @Composable
 private fun ServiceStatusTile(
     result: ServiceCheckResult,
+    customIconKey: String?,
     showFindButton: Boolean,
     onClick: () -> Unit,
     onFindServer: () -> Unit,
@@ -542,7 +618,11 @@ private fun ServiceStatusTile(
                     )
                 } else {
                     Icon(
-                        imageVector = iconForService(result.target.id),
+                        imageVector = if (customIconKey != null) {
+                            iconForCustomKey(customIconKey)
+                        } else {
+                            iconForService(result.target.id)
+                        },
                         contentDescription = result.target.name,
                         tint = if (result.status == ServiceCheckStatus.IDLE) {
                             MaterialTheme.colorScheme.onSurfaceVariant

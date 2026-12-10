@@ -13,7 +13,13 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.ServiceReachabilityChecker
+import com.example.core.ServiceTarget
 import com.example.i18n.AppLanguage
+import com.example.model.CustomQuickTile
+import com.example.model.CustomServiceTile
+import com.example.model.QuickSetupTileId
+import com.example.model.TileOrderManager
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -182,8 +188,30 @@ data class LocalAppPrefs(
     val selectedProfileId: String? = null,
     val hwid: HwidConfig = HwidConfig(),
     val coreEngine: CoreEnginePreference = CoreEnginePreference.AUTO,
-    val stealth: StealthKeepAliveConfig = StealthKeepAliveConfig()
-)
+    val stealth: StealthKeepAliveConfig = StealthKeepAliveConfig(),
+    val quickSetupTileIds: List<String>? = null,
+    val serviceTileIds: List<String>? = null,
+    val customQuickTiles: List<CustomQuickTile> = emptyList(),
+    val customServiceTiles: List<CustomServiceTile> = emptyList()
+) {
+    fun effectiveQuickSetupTiles(): List<QuickSetupTileId> =
+        TileOrderManager.resolveQuickSetupTiles(quickSetupTileIds)
+
+    fun effectiveQuickSetupTileIds(): List<String> =
+        TileOrderManager.sanitizeQuickSetupIds(
+            raw = quickSetupTileIds,
+            customQuickIds = customQuickTiles.map { it.id }.toSet()
+        )
+
+    fun effectiveServiceTileIds(): List<String> =
+        TileOrderManager.sanitizeServiceIds(
+            raw = serviceTileIds,
+            customServiceIds = customServiceTiles.mapNotNull { it.toServiceTarget()?.id }.toSet()
+        )
+
+    fun allServiceTargets(): List<ServiceTarget> =
+        ServiceReachabilityChecker.targets + customServiceTiles.mapNotNull { it.toServiceTarget() }
+}
 
 class PreferencesRepository(private val context: Context) {
 
@@ -212,6 +240,12 @@ class PreferencesRepository(private val context: Context) {
         val CORE_MEMORY_LIMIT = booleanPreferencesKey("core_memory_limit")
         val KEEP_ALIVE_ON_SWIPE = booleanPreferencesKey("keep_alive_on_swipe")
         val ROOT_OOM_PROTECT = booleanPreferencesKey("root_oom_protect")
+
+        // Android 13+ style Quick Settings tile customization
+        val QUICK_SETUP_TILES = stringPreferencesKey("quick_setup_tiles")
+        val SERVICE_CHECK_TILES = stringPreferencesKey("service_check_tiles")
+        val CUSTOM_QUICK_TILES = stringPreferencesKey("custom_quick_tiles")
+        val CUSTOM_SERVICE_TILES = stringPreferencesKey("custom_service_tiles")
     }
 
     private fun readStealth(p: Preferences): StealthKeepAliveConfig = StealthKeepAliveConfig(
@@ -250,7 +284,11 @@ class PreferencesRepository(private val context: Context) {
                         ?: HwidConfig.DEFAULT_USER_AGENT
                 ),
                 coreEngine = CoreEnginePreference.fromKey(p[Keys.CORE_ENGINE]),
-                stealth = readStealth(p)
+                stealth = readStealth(p),
+                quickSetupTileIds = TileOrderManager.decodeTileCsv(p[Keys.QUICK_SETUP_TILES]),
+                serviceTileIds = TileOrderManager.decodeTileCsv(p[Keys.SERVICE_CHECK_TILES]),
+                customQuickTiles = TileOrderManager.decodeCustomQuickTiles(p[Keys.CUSTOM_QUICK_TILES]),
+                customServiceTiles = TileOrderManager.decodeCustomServiceTiles(p[Keys.CUSTOM_SERVICE_TILES])
             )
         }
 
@@ -353,5 +391,112 @@ class PreferencesRepository(private val context: Context) {
             result = sanitized
         }
         return result
+    }
+
+    suspend fun setQuickSetupTiles(ids: List<String>?) {
+        safeEdit { p ->
+            if (ids == null) {
+                p.remove(Keys.QUICK_SETUP_TILES)
+            } else {
+                val customIds = TileOrderManager.decodeCustomQuickTiles(p[Keys.CUSTOM_QUICK_TILES])
+                    .map { it.id }.toSet()
+                p[Keys.QUICK_SETUP_TILES] = TileOrderManager.encodeTileCsv(
+                    TileOrderManager.sanitizeQuickSetupIds(ids, customIds)
+                )
+            }
+        }
+    }
+
+    suspend fun setServiceCheckTiles(ids: List<String>?) {
+        safeEdit { p ->
+            if (ids == null) {
+                p.remove(Keys.SERVICE_CHECK_TILES)
+            } else {
+                val customIds = TileOrderManager.decodeCustomServiceTiles(p[Keys.CUSTOM_SERVICE_TILES])
+                    .mapNotNull { it.toServiceTarget()?.id }.toSet()
+                p[Keys.SERVICE_CHECK_TILES] = TileOrderManager.encodeTileCsv(
+                    TileOrderManager.sanitizeServiceIds(ids, customIds)
+                )
+            }
+        }
+    }
+
+    suspend fun upsertCustomQuickTile(tile: CustomQuickTile, pinToActive: Boolean = true) {
+        safeEdit { p ->
+            val current = TileOrderManager.decodeCustomQuickTiles(p[Keys.CUSTOM_QUICK_TILES]).toMutableList()
+            val existingIdx = current.indexOfFirst { it.id == tile.id }
+            if (existingIdx >= 0) {
+                current[existingIdx] = tile
+            } else {
+                current.add(tile)
+            }
+            p[Keys.CUSTOM_QUICK_TILES] = TileOrderManager.encodeCustomQuickTiles(current)
+
+            if (pinToActive) {
+                val customIds = current.map { it.id }.toSet()
+                val active = TileOrderManager.sanitizeQuickSetupIds(
+                    raw = TileOrderManager.decodeTileCsv(p[Keys.QUICK_SETUP_TILES]),
+                    customQuickIds = customIds
+                )
+                if (tile.id !in active) {
+                    p[Keys.QUICK_SETUP_TILES] = TileOrderManager.encodeTileCsv(active + tile.id)
+                }
+            }
+        }
+    }
+
+    suspend fun deleteCustomQuickTile(tileId: String) {
+        safeEdit { p ->
+            val current = TileOrderManager.decodeCustomQuickTiles(p[Keys.CUSTOM_QUICK_TILES])
+                .filterNot { it.id == tileId }
+            p[Keys.CUSTOM_QUICK_TILES] = TileOrderManager.encodeCustomQuickTiles(current)
+
+            val rawActive = TileOrderManager.decodeTileCsv(p[Keys.QUICK_SETUP_TILES])
+            if (rawActive != null && tileId in rawActive) {
+                p[Keys.QUICK_SETUP_TILES] = TileOrderManager.encodeTileCsv(
+                    rawActive.filterNot { it == tileId }
+                )
+            }
+        }
+    }
+
+    suspend fun upsertCustomServiceTile(tile: CustomServiceTile, pinToActive: Boolean = true) {
+        if (tile.toServiceTarget() == null) return
+        safeEdit { p ->
+            val current = TileOrderManager.decodeCustomServiceTiles(p[Keys.CUSTOM_SERVICE_TILES]).toMutableList()
+            val existingIdx = current.indexOfFirst { it.id == tile.id }
+            if (existingIdx >= 0) {
+                current[existingIdx] = tile
+            } else {
+                current.add(tile)
+            }
+            p[Keys.CUSTOM_SERVICE_TILES] = TileOrderManager.encodeCustomServiceTiles(current)
+
+            if (pinToActive) {
+                val customIds = current.mapNotNull { it.toServiceTarget()?.id }.toSet()
+                val active = TileOrderManager.sanitizeServiceIds(
+                    raw = TileOrderManager.decodeTileCsv(p[Keys.SERVICE_CHECK_TILES]),
+                    customServiceIds = customIds
+                )
+                if (tile.id !in active) {
+                    p[Keys.SERVICE_CHECK_TILES] = TileOrderManager.encodeTileCsv(active + tile.id)
+                }
+            }
+        }
+    }
+
+    suspend fun deleteCustomServiceTile(tileId: String) {
+        safeEdit { p ->
+            val current = TileOrderManager.decodeCustomServiceTiles(p[Keys.CUSTOM_SERVICE_TILES])
+                .filterNot { it.id == tileId }
+            p[Keys.CUSTOM_SERVICE_TILES] = TileOrderManager.encodeCustomServiceTiles(current)
+
+            val rawActive = TileOrderManager.decodeTileCsv(p[Keys.SERVICE_CHECK_TILES])
+            if (rawActive != null && tileId in rawActive) {
+                p[Keys.SERVICE_CHECK_TILES] = TileOrderManager.encodeTileCsv(
+                    rawActive.filterNot { it == tileId }
+                )
+            }
+        }
     }
 }

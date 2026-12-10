@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,16 +47,14 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RssFeed
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Timer
@@ -100,11 +99,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.LatencyProber
+import com.example.data.CoreEnginePreference
 import com.example.data.TunnelMode
 import com.example.i18n.LocalStrings
 import com.example.model.ConnectionState
 import com.example.model.CoreEngineStatus
+import com.example.model.CustomQuickTile
+import com.example.model.CustomServiceTile
 import com.example.model.IncyPreset
+import com.example.model.RoutingRule
 import com.example.model.SelectionMode
 import com.example.model.Subscription
 import com.example.model.TrafficSnapshot
@@ -125,13 +128,20 @@ fun DashboardScreen(
     activeProfile: VpnProfile?,
     profiles: List<VpnProfile>,
     subscriptions: List<Subscription>,
+    routingRules: List<RoutingRule>,
     pingingIds: Set<String>,
     activePingState: ActivePingState,
     serviceCheckState: ServiceCheckUiState,
     mixedProxyActive: Boolean,
     tunnelMode: TunnelMode,
     proxyPort: Int,
+    coreEngine: CoreEnginePreference,
     settings: TunnelSettings,
+    activeQuickTileIds: List<String>,
+    activeServiceTileIds: List<String>,
+    customQuickTiles: List<CustomQuickTile>,
+    customServiceTiles: List<CustomServiceTile>,
+    discreetNotification: Boolean,
     isCloudMode: Boolean,
     isPingingAll: Boolean,
     onToggleConnect: () -> Unit,
@@ -151,10 +161,8 @@ fun DashboardScreen(
     onOpenProxies: () -> Unit,
     onOpenTuning: () -> Unit,
     onOpenAccount: () -> Unit,
-    onToggleTlsFragment: () -> Unit,
-    onToggleWarp: () -> Unit,
-    onToggleAdBlock: () -> Unit,
-    onToggleBypassLan: () -> Unit,
+    onToggleQuickTileId: (String) -> Unit,
+    onOpenTileEditor: (TileEditorTab) -> Unit,
     onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -744,79 +752,119 @@ fun DashboardScreen(
                     SectionTitle(
                         title = strings.quickTogglesTitle,
                         trailing = {
-                            Surface(
-                                onClick = onOpenTuning,
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(50)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = "${strings.presetActiveLabel}: $presetName",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
+                                Surface(
+                                    onClick = onOpenTuning,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = "${strings.presetActiveLabel}: $presetName",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenTileEditor(TileEditorTab.QUICK_SETUP)
+                                    },
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("quick_setup_edit_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = strings.tilesEditButton,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                         }
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    val resolvedQuickTiles = remember(
+                        activeQuickTileIds,
+                        customQuickTiles,
+                        settings,
+                        tunnelMode,
+                        discreetNotification,
+                        coreEngine,
+                        activeProfile,
+                        profiles,
+                        routingRules,
+                        strings
                     ) {
-                        QuickToggleTile(
-                            icon = Icons.Rounded.Shield,
-                            label = strings.toggleTlsFrag,
-                            active = settings.tlsConfig.fragmentEnabled,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleTlsFragment()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_toggle_tls")
-                        )
-                        QuickToggleTile(
-                            icon = Icons.Rounded.Public,
-                            label = strings.toggleWarp,
-                            active = settings.warpConfig.enabled,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleWarp()
-                            },
-                            accentTertiary = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_toggle_warp")
-                        )
+                        activeQuickTileIds.mapNotNull { id ->
+                            resolveQuickTilePresentationById(
+                                tileId = id,
+                                customQuickTiles = customQuickTiles,
+                                settings = settings,
+                                tunnelMode = tunnelMode,
+                                discreetNotification = discreetNotification,
+                                coreEngine = coreEngine,
+                                activeProfile = activeProfile,
+                                profiles = profiles,
+                                routingRules = routingRules,
+                                strings = strings
+                            )
+                        }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        QuickToggleTile(
-                            icon = Icons.Rounded.Block,
-                            label = strings.toggleAdBlock,
-                            active = settings.routingFlags.blockAds,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleAdBlock()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_toggle_adblock")
-                        )
-                        QuickToggleTile(
-                            icon = Icons.Rounded.Lan,
-                            label = strings.toggleBypassLan,
-                            active = settings.routingFlags.bypassLan,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleBypassLan()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_toggle_lan")
-                        )
+
+                    if (resolvedQuickTiles.isEmpty()) {
+                        Surface(
+                            onClick = { onOpenTileEditor(TileEditorTab.QUICK_SETUP) },
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = strings.tilesQuickEmptyHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    } else {
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val columns = if (maxWidth >= 520.dp) 3 else 2
+                            val tileRows = remember(resolvedQuickTiles, columns) {
+                                resolvedQuickTiles.chunked(columns)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                tileRows.forEach { rowTiles ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        rowTiles.forEach { meta ->
+                                            QuickToggleTile(
+                                                icon = meta.icon,
+                                                label = meta.label,
+                                                stateLabel = meta.stateLabel,
+                                                active = meta.isActive,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onToggleQuickTileId(meta.id)
+                                                },
+                                                accentTertiary = meta.accentTertiary,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag(meta.testTag)
+                                            )
+                                        }
+                                        repeat(columns - rowTiles.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -825,13 +873,16 @@ fun DashboardScreen(
             item {
                 ServiceCheckCard(
                     state = serviceCheckState,
+                    activeTileIds = activeServiceTileIds,
+                    customServiceTiles = customServiceTiles,
                     canUseTunnelProxy = connectionState == ConnectionState.CONNECTED && mixedProxyActive,
                     hasServers = profiles.isNotEmpty(),
                     onCheckAll = onCheckAllServices,
                     onStopCheck = onStopServiceCheck,
                     onCheckSingle = onCheckSingleService,
                     onPreferTunnelChange = onServiceCheckPreferTunnelChange,
-                    onFindBestServer = onOpenServicePicker
+                    onFindBestServer = onOpenServicePicker,
+                    onEditTiles = { onOpenTileEditor(TileEditorTab.SERVICES) }
                 )
             }
 
@@ -1423,6 +1474,7 @@ private fun ActiveServerPingPill(
 private fun QuickToggleTile(
     icon: ImageVector,
     label: String,
+    stateLabel: String,
     active: Boolean,
     onClick: () -> Unit,
     accentTertiary: Boolean = false,
@@ -1451,7 +1503,7 @@ private fun QuickToggleTile(
         onClick = onClick,
         color = bg,
         shape = RoundedCornerShape(18.dp),
-        modifier = modifier.height(58.dp)
+        modifier = modifier.height(60.dp)
     ) {
         Row(
             modifier = Modifier
@@ -1466,17 +1518,26 @@ private fun QuickToggleTile(
                 tint = fg,
                 modifier = Modifier.size(20.dp)
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (active) fg else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (active) fg else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stateLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (active) fg.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(8.dp)

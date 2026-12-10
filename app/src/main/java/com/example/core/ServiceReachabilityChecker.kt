@@ -646,12 +646,13 @@ object ServiceReachabilityChecker {
         useTunnelProxy: Boolean,
         proxyPort: Int = SingBoxConfigCompiler.LOCAL_MIXED_PORT,
         concurrency: Int = 6,
+        targetList: List<ServiceTarget> = targets,
         onItemResult: (ServiceCheckResult) -> Unit
     ): List<ServiceCheckResult> = coroutineScope {
         val gate = Semaphore(concurrency)
         val mode = if (useTunnelProxy) "tunnel" else "direct"
-        LiveLogBuffer.i("ServiceCheck", "Checking ${targets.size} services ($mode)")
-        val results = targets.map { target ->
+        LiveLogBuffer.i("ServiceCheck", "Checking ${targetList.size} services ($mode)")
+        val results = targetList.map { target ->
             async(Dispatchers.IO) {
                 gate.withPermit {
                     val res = checkSingle(target, useTunnelProxy, proxyPort)

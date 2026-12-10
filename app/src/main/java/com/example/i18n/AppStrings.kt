@@ -103,6 +103,73 @@ interface AppStrings {
     val toggleWarp: String
     val toggleAdBlock: String
     val toggleBypassLan: String
+    val toggleBypassRegion: String
+    val toggleBlockQuic: String
+    val toggleGlobalProxy: String
+    val toggleFakeIp: String
+    val toggleMux: String
+    val toggleMixedCaseSni: String
+    val toggleRecordFrag: String
+    val toggleTlsPadding: String
+    val toggleEch: String
+    val toggleTunnelMode: String
+    val toggleDiscreetNotif: String
+    // Android 13+ Quick Settings tile editor
+    val tilesEditButton: String
+    val tilesEditorTitle: String
+    val tilesTabQuickSetup: String
+    val tilesTabServices: String
+    val tilesActiveSection: String
+    val tilesAvailableSection: String
+    val tilesDragHint: String
+    val tilesDropToRemove: String
+    val tilesEmptyActive: String
+    val tilesAllAdded: String
+    val tilesReset: String
+    val tilesDone: String
+    val tilesResetDone: String
+    val tilesQuickEmptyHint: String
+    val tilesServiceEmptyHint: String
+    val tilesStateOn: String
+    val tilesStateOff: String
+    val tilesMoveEarlier: String
+    val tilesMoveLater: String
+    val tilesAddTile: String
+    val tilesRemoveTile: String
+    val tilesCreateCustomButton: String
+    val tilesCustomNewQuickTitle: String
+    val tilesCustomEditQuickTitle: String
+    val tilesCustomNewServiceTitle: String
+    val tilesCustomEditServiceTitle: String
+    val tilesCustomNameLabel: String
+    val tilesCustomNameHintQuick: String
+    val tilesCustomNameHintService: String
+    val tilesCustomUrlLabel: String
+    val tilesCustomUrlHint: String
+    val tilesCustomActionTypeLabel: String
+    val tilesActionSwitchProfile: String
+    val tilesActionApplyPreset: String
+    val tilesActionToggleRule: String
+    val tilesActionSelectionMode: String
+    val tilesActionCoreEngine: String
+    val tilesCustomTargetLabel: String
+    val tilesCustomNoProfiles: String
+    val tilesCustomNewDomainRuleOption: String
+    val tilesCustomRuleDomainLabel: String
+    val tilesCustomIconLabel: String
+    val tilesCustomAccentLabel: String
+    val tilesCustomProbeRuleLabel: String
+    val tilesProbeAuto: String
+    val tilesProbeStandard: String
+    val tilesProbeStrictGeo: String
+    val tilesCustomSaved: String
+    val tilesCustomDeleted: String
+    val tilesCustomTargetMissing: String
+    val tilesCustomActive: String
+    val tilesCustomSwitch: String
+    val tilesCustomRuleMissing: String
+    val tilesEditCustom: String
+    val tilesDeleteCustom: String
     val telemetryTitle: String
     val download: String
     val upload: String
@@ -599,6 +666,72 @@ object RussianStrings : AppStrings {
     override val toggleWarp = "WARP Detour"
     override val toggleAdBlock = "Блок рекламы"
     override val toggleBypassLan = "Обход LAN"
+    override val toggleBypassRegion = "Обход РФ"
+    override val toggleBlockQuic = "Блок QUIC"
+    override val toggleGlobalProxy = "Всё в VPN"
+    override val toggleFakeIp = "FakeIP DNS"
+    override val toggleMux = "H2Mux"
+    override val toggleMixedCaseSni = "Mixed SNI"
+    override val toggleRecordFrag = "Record Frag"
+    override val toggleTlsPadding = "TLS Padding"
+    override val toggleEch = "ECH приватность"
+    override val toggleTunnelMode = "Режим TUN"
+    override val toggleDiscreetNotif = "Тихое уведомл."
+    override val tilesEditButton = "Настроить плитки"
+    override val tilesEditorTitle = "Настройка плиток"
+    override val tilesTabQuickSetup = "Быстрые"
+    override val tilesTabServices = "Сервисы"
+    override val tilesActiveSection = "Активные плитки (%d)"
+    override val tilesAvailableSection = "Доступные плитки"
+    override val tilesDragHint = "Удерживайте и перетаскивайте, чтобы менять порядок, или нажимайте + / −"
+    override val tilesDropToRemove = "Отпустите здесь, чтобы убрать плитку"
+    override val tilesEmptyActive = "Нет активных плиток. Нажмите + или перетащите плитку снизу."
+    override val tilesAllAdded = "Все доступные плитки уже выведены на экран"
+    override val tilesReset = "Сбросить"
+    override val tilesDone = "Готово"
+    override val tilesResetDone = "Раскладка плиток сброшена"
+    override val tilesQuickEmptyHint = "Нажмите на карандаш, чтобы добавить плитки быстрой настройки"
+    override val tilesServiceEmptyHint = "Нажмите на карандаш, чтобы выбрать плитки сервисов"
+    override val tilesStateOn = "Вкл"
+    override val tilesStateOff = "Выкл"
+    override val tilesMoveEarlier = "Сдвинуть раньше"
+    override val tilesMoveLater = "Сдвинуть позже"
+    override val tilesAddTile = "Добавить %s"
+    override val tilesRemoveTile = "Убрать %s"
+    override val tilesCreateCustomButton = "Создать свою плитку"
+    override val tilesCustomNewQuickTitle = "Новая быстрая плитка"
+    override val tilesCustomEditQuickTitle = "Изменить плитку"
+    override val tilesCustomNewServiceTitle = "Свой сервис для проверки"
+    override val tilesCustomEditServiceTitle = "Изменить сервис"
+    override val tilesCustomNameLabel = "Название плитки"
+    override val tilesCustomNameHintQuick = "например, Германия или Анти-DPI"
+    override val tilesCustomNameHintService = "например, Reddit (необязательно)"
+    override val tilesCustomUrlLabel = "Домен или HTTPS URL"
+    override val tilesCustomUrlHint = "reddit.com или https://2ip.ru"
+    override val tilesCustomActionTypeLabel = "Действие плитки"
+    override val tilesActionSwitchProfile = "Сервер"
+    override val tilesActionApplyPreset = "Пресет"
+    override val tilesActionToggleRule = "Правило"
+    override val tilesActionSelectionMode = "Выбор узла"
+    override val tilesActionCoreEngine = "Ядро"
+    override val tilesCustomTargetLabel = "Что выполняет плитка"
+    override val tilesCustomNoProfiles = "Сначала добавьте серверы во вкладке «Серверы»"
+    override val tilesCustomNewDomainRuleOption = "+ Новое правило по домену"
+    override val tilesCustomRuleDomainLabel = "Домен (напр., reddit.com)"
+    override val tilesCustomIconLabel = "Иконка"
+    override val tilesCustomAccentLabel = "Выделять цветом (акцент)"
+    override val tilesCustomProbeRuleLabel = "Режим проверки"
+    override val tilesProbeAuto = "Авто"
+    override val tilesProbeStandard = "HTTPS"
+    override val tilesProbeStrictGeo = "Гео-лок"
+    override val tilesCustomSaved = "Собственная плитка сохранена"
+    override val tilesCustomDeleted = "Собственная плитка удалена"
+    override val tilesCustomTargetMissing = "Связанный объект не найден"
+    override val tilesCustomActive = "Активен"
+    override val tilesCustomSwitch = "Выбрать"
+    override val tilesCustomRuleMissing = "Удалено"
+    override val tilesEditCustom = "Изменить %s"
+    override val tilesDeleteCustom = "Удалить плитку"
     override val telemetryTitle = "Телеметрия сессии"
     override val download = "Загрузка"
     override val upload = "Отдача"
@@ -1081,6 +1214,72 @@ object EnglishStrings : AppStrings {
     override val toggleWarp = "WARP Detour"
     override val toggleAdBlock = "Block Ads"
     override val toggleBypassLan = "Bypass LAN"
+    override val toggleBypassRegion = "Bypass Region"
+    override val toggleBlockQuic = "Block QUIC"
+    override val toggleGlobalProxy = "Global Proxy"
+    override val toggleFakeIp = "FakeIP DNS"
+    override val toggleMux = "H2Mux"
+    override val toggleMixedCaseSni = "Mixed SNI"
+    override val toggleRecordFrag = "Record Frag"
+    override val toggleTlsPadding = "TLS Padding"
+    override val toggleEch = "Encrypted CH"
+    override val toggleTunnelMode = "TUN Mode"
+    override val toggleDiscreetNotif = "Discreet Notif"
+    override val tilesEditButton = "Edit tiles"
+    override val tilesEditorTitle = "Edit Quick Tiles"
+    override val tilesTabQuickSetup = "Quick Setup"
+    override val tilesTabServices = "Services"
+    override val tilesActiveSection = "Active tiles (%d)"
+    override val tilesAvailableSection = "Available tiles"
+    override val tilesDragHint = "Hold and drag to rearrange tiles, or tap + / − to add or hide"
+    override val tilesDropToRemove = "Drop here to hide tile"
+    override val tilesEmptyActive = "No active tiles. Tap + or drag a tile from below."
+    override val tilesAllAdded = "All available tiles are already on your dashboard"
+    override val tilesReset = "Reset"
+    override val tilesDone = "Done"
+    override val tilesResetDone = "Tile layout reset to default"
+    override val tilesQuickEmptyHint = "Tap the edit icon above to add quick setup tiles"
+    override val tilesServiceEmptyHint = "Tap the edit icon above to pin service tiles"
+    override val tilesStateOn = "On"
+    override val tilesStateOff = "Off"
+    override val tilesMoveEarlier = "Move earlier"
+    override val tilesMoveLater = "Move later"
+    override val tilesAddTile = "Add %s"
+    override val tilesRemoveTile = "Remove %s"
+    override val tilesCreateCustomButton = "Create custom tile"
+    override val tilesCustomNewQuickTitle = "New quick tile"
+    override val tilesCustomEditQuickTitle = "Edit quick tile"
+    override val tilesCustomNewServiceTitle = "New service tile"
+    override val tilesCustomEditServiceTitle = "Edit service tile"
+    override val tilesCustomNameLabel = "Tile label"
+    override val tilesCustomNameHintQuick = "e.g. Germany or Anti-DPI"
+    override val tilesCustomNameHintService = "e.g. Reddit (optional)"
+    override val tilesCustomUrlLabel = "Domain or HTTPS URL"
+    override val tilesCustomUrlHint = "reddit.com or https://2ip.ru"
+    override val tilesCustomActionTypeLabel = "Tile action"
+    override val tilesActionSwitchProfile = "Server"
+    override val tilesActionApplyPreset = "Preset"
+    override val tilesActionToggleRule = "Rule"
+    override val tilesActionSelectionMode = "Selection"
+    override val tilesActionCoreEngine = "Engine"
+    override val tilesCustomTargetLabel = "Target"
+    override val tilesCustomNoProfiles = "Add servers in the Proxies tab first"
+    override val tilesCustomNewDomainRuleOption = "+ New domain rule"
+    override val tilesCustomRuleDomainLabel = "Domain (e.g. reddit.com)"
+    override val tilesCustomIconLabel = "Icon"
+    override val tilesCustomAccentLabel = "Highlight color (tertiary)"
+    override val tilesCustomProbeRuleLabel = "Check mode"
+    override val tilesProbeAuto = "Auto"
+    override val tilesProbeStandard = "HTTPS"
+    override val tilesProbeStrictGeo = "Geo-lock"
+    override val tilesCustomSaved = "Custom tile saved"
+    override val tilesCustomDeleted = "Custom tile deleted"
+    override val tilesCustomTargetMissing = "Linked target not found"
+    override val tilesCustomActive = "Active"
+    override val tilesCustomSwitch = "Switch"
+    override val tilesCustomRuleMissing = "Missing"
+    override val tilesEditCustom = "Edit %s"
+    override val tilesDeleteCustom = "Delete tile"
     override val telemetryTitle = "Session Telemetry"
     override val download = "Download"
     override val upload = "Upload"

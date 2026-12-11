@@ -97,7 +97,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 В репозитории настроены два workflow:
 
-- **`.github/workflows/ci.yml`** — запускается на `push` в `main`/`master` и на `pull_request`: собирает `debug` APK, прогоняет JVM unit-тесты (`:app:testDebugUnitTest`) и загружает артефакт.
+- **`.github/workflows/ci.yml`** — запускается вручную через **Actions → Android CI → Run workflow** (`workflow_dispatch`): собирает `debug` APK, прогоняет JVM unit-тесты (`:app:testDebugUnitTest`) и загружает артефакт.
 - **`.github/workflows/release.yml`** — запускается при публикации тега вида `v*` (например, `v1.0.0`, `v1.2.3-beta.1`) или вручную через **Actions → Release → Run workflow**:
   - собирает релизные APK с включённым разделением ABI (`-PsplitApks=true`): `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` и `universal`;
   - опционально собирает Android App Bundle (`.aab`) при ручном запуске (`build_aab = true`);

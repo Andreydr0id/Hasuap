@@ -19,8 +19,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -120,6 +122,7 @@ import com.example.viewmodel.ActivePingState
 import com.example.viewmodel.ServiceCheckUiState
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DashboardScreen(
     connectionState: ConnectionState,
@@ -149,6 +152,8 @@ fun DashboardScreen(
     onSelectMode: (SelectionMode) -> Unit,
     onSelectPureWarp: () -> Unit,
     onSelectProfile: (VpnProfile) -> Unit,
+    onToggleFavorite: (VpnProfile) -> Unit,
+    onToggleLowPriority: (VpnProfile) -> Unit,
     onPingActiveServer: () -> Unit,
     onPingSingle: (VpnProfile) -> Unit,
     onPingAll: () -> Unit,
@@ -213,13 +218,22 @@ fun DashboardScreen(
             standalone.ifEmpty { profiles }
         }
         scoped.sortedWith(
-            compareBy<VpnProfile> {
-                when {
-                    it.lastPingMs in 1..60000 -> it.lastPingMs
-                    it.lastPingMs == -1 -> 90000
-                    else -> 99999
+            compareBy<VpnProfile>(
+                {
+                    when {
+                        it.favorite -> 0
+                        it.lowPriority -> 2
+                        else -> 1
+                    }
+                },
+                {
+                    when {
+                        it.lastPingMs in 1..60000 -> it.lastPingMs
+                        it.lastPingMs == -1 -> 90000
+                        else -> 99999
+                    }
                 }
-            }.thenBy { it.name.lowercase() }
+            ).thenBy { it.name.lowercase() }
         )
     }
 
@@ -394,82 +408,152 @@ fun DashboardScreen(
 
                         // Active Node selector row (expands active subscription servers inline on tap)
                         val canExpand = subscriptionNodes.isNotEmpty()
+                        var activeMenuExpanded by remember(activeProfile?.id, isPureWarp) { mutableStateOf(false) }
                         val chevronRotation by animateFloatAsState(
                             targetValue = if (isSubscriptionExpanded && canExpand) 180f else 0f,
                             animationSpec = tween(durationMillis = 200),
                             label = "expand_chevron"
                         )
-                        Surface(
-                            onClick = {
-                                if (canExpand) {
-                                    isSubscriptionExpanded = !isSubscriptionExpanded
-                                } else {
-                                    onOpenProxies()
-                                }
-                            },
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("active_node_card")
-                        ) {
-                            Row(
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (canExpand) {
+                                                isSubscriptionExpanded = !isSubscriptionExpanded
+                                            } else {
+                                                onOpenProxies()
+                                            }
+                                        },
+                                        onLongClick = if (!isPureWarp && activeProfile != null) {
+                                            {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                activeMenuExpanded = true
+                                            }
+                                        } else null
+                                    )
+                                    .testTag("active_node_card")
                             ) {
-                                if (isPureWarp) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.tertiaryContainer),
-                                            contentAlignment = Alignment.Center
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    if (isPureWarp) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Public,
-                                                contentDescription = strings.warpPureTitle,
-                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.tertiaryContainer),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Public,
+                                                    contentDescription = strings.warpPureTitle,
+                                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = strings.warpPureTitle,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(Modifier.height(4.dp))
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    ProtocolPill(
+                                                        text = "WARP",
+                                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                                    )
+                                                    ProtocolPill(
+                                                        text = if (settings.warpConfig.hasCredentials)
+                                                            strings.warpPureKeyReady else strings.warpPureNoKey,
+                                                        containerColor = if (settings.warpConfig.hasCredentials)
+                                                            MaterialTheme.colorScheme.primaryContainer
+                                                        else MaterialTheme.colorScheme.errorContainer,
+                                                        contentColor = if (settings.warpConfig.hasCredentials)
+                                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                                        else MaterialTheme.colorScheme.onErrorContainer
+                                                    )
+                                                    Text(
+                                                        text = settings.warpConfig.endpoint,
+                                                        style = MonoTextStyle,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
                                         }
+                                        Spacer(Modifier.width(10.dp))
+                                        PingBadge(
+                                            pingMs = displayActivePingMs,
+                                            isTesting = isTestingActive,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onPingActiveServer()
+                                            },
+                                            modifier = Modifier.testTag("active_node_ping_badge")
+                                        )
+                                    } else if (activeProfile != null) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = strings.warpPureTitle,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (activeSubscription != null) {
+                                                Text(
+                                                    text = "${activeSubscription.name} • ${subscriptionNodes.size}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = activeProfile.name,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                ServerPriorityIndicators(activeProfile)
+                                            }
                                             Spacer(Modifier.height(4.dp))
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                ProtocolPill(
-                                                    text = "WARP",
-                                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                                )
-                                                ProtocolPill(
-                                                    text = if (settings.warpConfig.hasCredentials)
-                                                        strings.warpPureKeyReady else strings.warpPureNoKey,
-                                                    containerColor = if (settings.warpConfig.hasCredentials)
-                                                        MaterialTheme.colorScheme.primaryContainer
-                                                    else MaterialTheme.colorScheme.errorContainer,
-                                                    contentColor = if (settings.warpConfig.hasCredentials)
-                                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                                    else MaterialTheme.colorScheme.onErrorContainer
-                                                )
+                                                ProtocolPill(activeProfile.protocol)
+                                                if (activeProfile.security != "none") {
+                                                    ProtocolPill(
+                                                        text = activeProfile.security,
+                                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
+                                                }
                                                 Text(
-                                                    text = settings.warpConfig.endpoint,
+                                                    text = "${activeProfile.address}:${activeProfile.port}",
                                                     style = MonoTextStyle,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
@@ -477,119 +561,77 @@ fun DashboardScreen(
                                                 )
                                             }
                                         }
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    PingBadge(
-                                        pingMs = displayActivePingMs,
-                                        isTesting = isTestingActive,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onPingActiveServer()
-                                        },
-                                        modifier = Modifier.testTag("active_node_ping_badge")
-                                    )
-                                } else if (activeProfile != null) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        if (activeSubscription != null) {
-                                            Text(
-                                                text = "${activeSubscription.name} • ${subscriptionNodes.size}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(Modifier.height(2.dp))
-                                        }
-                                        Text(
-                                            text = activeProfile.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                        Spacer(Modifier.width(10.dp))
+                                        PingBadge(
+                                            pingMs = displayActivePingMs,
+                                            isTesting = isTestingActive,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onPingActiveServer()
+                                            },
+                                            modifier = Modifier.testTag("active_node_ping_badge")
                                         )
-                                        Spacer(Modifier.height(4.dp))
+                                    } else {
                                         Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
                                         ) {
-                                            ProtocolPill(activeProfile.protocol)
-                                            if (activeProfile.security != "none") {
-                                                ProtocolPill(
-                                                    text = activeProfile.security,
-                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
                                                 )
                                             }
-                                            Text(
-                                                text = "${activeProfile.address}:${activeProfile.port}",
-                                                style = MonoTextStyle,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Column {
+                                                Text(
+                                                    text = strings.noNodeSelected,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = strings.addFirstServer,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                     }
-                                    Spacer(Modifier.width(10.dp))
-                                    PingBadge(
-                                        pingMs = displayActivePingMs,
-                                        isTesting = isTestingActive,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onPingActiveServer()
-                                        },
-                                        modifier = Modifier.testTag("active_node_ping_badge")
-                                    )
-                                } else {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Box(
+                                    Spacer(Modifier.width(8.dp))
+                                    if (canExpand) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = strings.dashboardExpandServers,
                                             modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primaryContainer),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Add,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                        Column {
-                                            Text(
-                                                text = strings.noNodeSelected,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = strings.addFirstServer,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
+                                                .size(22.dp)
+                                                .rotate(chevronRotation),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                            contentDescription = strings.navProxies,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                if (canExpand) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = strings.dashboardExpandServers,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .rotate(chevronRotation),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
-                                        contentDescription = strings.navProxies,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                            }
+                            if (!isPureWarp && activeProfile != null) {
+                                ServerPriorityDropdownMenu(
+                                    expanded = activeMenuExpanded,
+                                    profile = activeProfile,
+                                    onDismissRequest = { activeMenuExpanded = false },
+                                    onToggleFavorite = { onToggleFavorite(activeProfile) },
+                                    onToggleLowPriority = { onToggleLowPriority(activeProfile) }
+                                )
                             }
                         }
 
@@ -652,84 +694,108 @@ fun DashboardScreen(
 
                                 subscriptionNodes.forEach { node ->
                                     val isSelected = !isPureWarp && node.id == activeProfile?.id
-                                    Surface(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSelectProfile(node)
-                                            isSubscriptionExpanded = false
-                                        },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainerLowest
-                                        },
-                                        border = if (isSelected) {
-                                            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
-                                        } else null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                            .testTag("dashboard_sub_node_${node.id}")
-                                    ) {
-                                        Row(
+                                    var nodeMenuExpanded by remember(node.id) { mutableStateOf(false) }
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerLowest
+                                            },
+                                            border = if (isSelected) {
+                                                BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                            } else null,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                .heightIn(min = 52.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onSelectProfile(node)
+                                                        isSubscriptionExpanded = false
+                                                    },
+                                                    onLongClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        nodeMenuExpanded = true
+                                                    }
+                                                )
+                                                .testTag("dashboard_sub_node_${node.id}")
                                         ) {
-                                            if (isSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.CheckCircle,
-                                                    contentDescription = strings.activeNode,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = node.name,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Spacer(Modifier.height(3.dp))
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    ProtocolPill(node.protocol)
-                                                    if (node.security != "none") {
-                                                        ProtocolPill(
-                                                            text = node.security,
-                                                            containerColor = if (node.security == "reality")
-                                                                MaterialTheme.colorScheme.primaryContainer
-                                                            else MaterialTheme.colorScheme.tertiaryContainer,
-                                                            contentColor = if (node.security == "reality")
-                                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                                            else MaterialTheme.colorScheme.onTertiaryContainer
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.CheckCircle,
+                                                        contentDescription = strings.activeNode,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = node.name,
+                                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                                            ),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
                                                         )
+                                                        ServerPriorityIndicators(node)
+                                                    }
+                                                    Spacer(Modifier.height(3.dp))
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        ProtocolPill(node.protocol)
+                                                        if (node.security != "none") {
+                                                            ProtocolPill(
+                                                                text = node.security,
+                                                                containerColor = if (node.security == "reality")
+                                                                    MaterialTheme.colorScheme.primaryContainer
+                                                                else MaterialTheme.colorScheme.tertiaryContainer,
+                                                                contentColor = if (node.security == "reality")
+                                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                                else MaterialTheme.colorScheme.onTertiaryContainer
+                                                            )
+                                                        }
                                                     }
                                                 }
+                                                PingBadge(
+                                                    pingMs = if (isSelected) displayActivePingMs else node.lastPingMs,
+                                                    isTesting = node.id in pingingIds || (isSelected && isTestingActive),
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        if (isSelected && connectionState == ConnectionState.CONNECTED) {
+                                                            onPingActiveServer()
+                                                        } else {
+                                                            onPingSingle(node)
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("dashboard_sub_node_ping_${node.id}")
+                                                )
                                             }
-                                            PingBadge(
-                                                pingMs = if (isSelected) displayActivePingMs else node.lastPingMs,
-                                                isTesting = node.id in pingingIds || (isSelected && isTestingActive),
-                                                onClick = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    if (isSelected && connectionState == ConnectionState.CONNECTED) {
-                                                        onPingActiveServer()
-                                                    } else {
-                                                        onPingSingle(node)
-                                                    }
-                                                },
-                                                modifier = Modifier.testTag("dashboard_sub_node_ping_${node.id}")
-                                            )
                                         }
+                                        ServerPriorityDropdownMenu(
+                                            expanded = nodeMenuExpanded,
+                                            profile = node,
+                                            onDismissRequest = { nodeMenuExpanded = false },
+                                            onToggleFavorite = { onToggleFavorite(node) },
+                                            onToggleLowPriority = { onToggleLowPriority(node) }
+                                        )
                                     }
                                 }
                             }
@@ -797,7 +863,8 @@ fun DashboardScreen(
                         activeProfile,
                         profiles,
                         routingRules,
-                        strings
+                        strings,
+                        connectionState
                     ) {
                         activeQuickTileIds.mapNotNull { id ->
                             resolveQuickTilePresentationById(
@@ -810,7 +877,8 @@ fun DashboardScreen(
                                 activeProfile = activeProfile,
                                 profiles = profiles,
                                 routingRules = routingRules,
-                                strings = strings
+                                strings = strings,
+                                connectionState = connectionState
                             )
                         }
                     }

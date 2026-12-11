@@ -1,7 +1,9 @@
 package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +65,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -88,7 +91,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -129,6 +134,7 @@ fun ProxiesScreen(
     onPingSingle: (VpnProfile) -> Unit,
     onOpenServicePicker: () -> Unit,
     onToggleFavorite: (VpnProfile) -> Unit,
+    onToggleLowPriority: (VpnProfile) -> Unit,
     onSaveProfile: (VpnProfile) -> Unit,
     onDeleteProfile: (VpnProfile) -> Unit,
     onImportRawText: (String) -> Unit,
@@ -213,13 +219,22 @@ fun ProxiesScreen(
             }
             .sortedWith(
                 when (sortBy) {
-                    NodeSort.PING -> compareBy<VpnProfile> {
-                        when {
-                            it.lastPingMs in 1..60000 -> it.lastPingMs
-                            it.lastPingMs == -1 -> 90000
-                            else -> 99999
+                    NodeSort.PING -> compareBy<VpnProfile>(
+                        {
+                            when {
+                                it.favorite -> 0
+                                it.lowPriority -> 2
+                                else -> 1
+                            }
+                        },
+                        {
+                            when {
+                                it.lastPingMs in 1..60000 -> it.lastPingMs
+                                it.lastPingMs == -1 -> 90000
+                                else -> 99999
+                            }
                         }
-                    }.thenBy { it.name.lowercase() }
+                    ).thenBy { it.name.lowercase() }
                     NodeSort.NAME -> compareBy { it.name.lowercase() }
                     NodeSort.RECENT -> compareByDescending { it.createdAt?.seconds ?: 0L }
                 }
@@ -459,6 +474,7 @@ fun ProxiesScreen(
                                             onClick = { onSelectProfile(profile) },
                                             onPing = { onPingSingle(profile) },
                                             onToggleFav = { onToggleFavorite(profile) },
+                                            onToggleLowPriority = { onToggleLowPriority(profile) },
                                             onEdit = { editingProfile = profile },
                                             onShowQr = { qrShareProfile = profile },
                                             onCopyUri = {
@@ -827,6 +843,7 @@ private fun BuiltInWarpNodeCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProfileNodeCard(
     profile: VpnProfile,
@@ -835,6 +852,7 @@ private fun ProfileNodeCard(
     onClick: () -> Unit,
     onPing: () -> Unit,
     onToggleFav: () -> Unit,
+    onToggleLowPriority: () -> Unit,
     onEdit: () -> Unit,
     onShowQr: () -> Unit,
     onCopyUri: () -> Unit,
@@ -842,17 +860,28 @@ private fun ProfileNodeCard(
     onDelete: () -> Unit
 ) {
     val strings = LocalStrings.current
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     Card(
-        onClick = onClick,
         shape = RoundedCornerShape(20.dp),
         border = if (selected) BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary) else null,
         colors = CardDefaults.cardColors(
             containerColor = if (selected)
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
             else MaterialTheme.colorScheme.surfaceContainerLow
-        )
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuExpanded = true
+                }
+            )
+            .testTag("profile_node_card_${profile.id}")
     ) {
         Row(
             modifier = Modifier
@@ -877,8 +906,10 @@ private fun ProfileNodeCard(
                         text = profile.name,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    ServerPriorityIndicators(profile)
                 }
                 Spacer(Modifier.height(5.dp))
                 Row(
@@ -940,6 +971,13 @@ private fun ProfileNodeCard(
                     Icon(Icons.Rounded.MoreVert, contentDescription = null)
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    ServerPriorityMenuItems(
+                        profile = profile,
+                        onToggleFavorite = onToggleFav,
+                        onToggleLowPriority = onToggleLowPriority,
+                        onDismiss = { menuExpanded = false }
+                    )
+                    HorizontalDivider()
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
                         text = { Text(strings.ping) },

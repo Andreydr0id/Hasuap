@@ -250,11 +250,13 @@ class HasuapVpnService : VpnService() {
                 _lastError.value = null
                 _connectionState.value = ConnectionState.CONNECTING
                 _activeNodeLabel.value = nodeName
+                HasuapQuickSettingsTileService.requestTileUpdate(applicationContext)
 
                 ensureNotificationChannels()
                 if (!promoteToForeground(nodeName, engineStatus)) {
                     _lastError.value = "Foreground service start blocked by system"
                     _connectionState.value = ConnectionState.ERROR
+                    HasuapQuickSettingsTileService.requestTileUpdate(applicationContext)
                     runCatching { stopSelf(startId) }
                     return START_NOT_STICKY
                 }
@@ -513,6 +515,7 @@ class HasuapVpnService : VpnService() {
                 _activeMixedPort.value = mixedPort
                 _connectionState.value = ConnectionState.CONNECTED
                 _lastError.value = null
+                HasuapQuickSettingsTileService.requestTileUpdate(applicationContext)
 
                 syncWakeLock(currentHoldWakeLock)
                 if (currentRootGlobalProxy && tunnelMode == TunnelMode.PROXY) {
@@ -647,6 +650,7 @@ class HasuapVpnService : VpnService() {
         _lastError.value = reason
         _connectionState.value = ConnectionState.ERROR
         _traffic.value = TrafficSnapshot()
+        HasuapQuickSettingsTileService.requestTileUpdate(applicationContext)
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { stopSelf() }
     }
@@ -670,6 +674,7 @@ class HasuapVpnService : VpnService() {
             if (stopGen != connectGeneration.get()) return@launch
             _connectionState.value = ConnectionState.DISCONNECTED
             _traffic.value = TrafficSnapshot()
+            HasuapQuickSettingsTileService.requestTileUpdate(applicationContext)
             LiveLogBuffer.i("VpnService", "Tunnel disconnected")
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             runCatching { stopSelf() }

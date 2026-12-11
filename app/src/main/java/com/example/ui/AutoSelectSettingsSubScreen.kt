@@ -21,11 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.Button
@@ -38,7 +35,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,7 +47,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,7 +76,6 @@ internal fun AutoSelectSettingsSubScreen(
 ) {
     val strings = LocalStrings.current
 
-    var mode by remember(settings.selectionMode) { mutableStateOf(settings.selectionModeEnum) }
     var endpoint by remember(settings.urlTestEndpoint) { mutableStateOf(settings.urlTestEndpoint) }
     var intervalStr by remember(settings.urlTestIntervalSec) { mutableStateOf(settings.urlTestIntervalSec.toString()) }
     var urlTestTolStr by remember(settings.urlTestToleranceMs) { mutableStateOf(settings.urlTestToleranceMs.toString()) }
@@ -98,7 +92,6 @@ internal fun AutoSelectSettingsSubScreen(
 
     val draftSettings = remember(
         settings,
-        mode,
         endpoint,
         intervalStr,
         urlTestTolStr,
@@ -112,7 +105,6 @@ internal fun AutoSelectSettingsSubScreen(
         excludeKeywords
     ) {
         settings.copy(
-            selectionMode = mode.key,
             urlTestEndpoint = endpoint.trim().ifBlank { "https://www.gstatic.com/generate_204" },
             urlTestIntervalSec = intervalStr.toIntOrNull()?.coerceIn(30, 86400) ?: 300,
             urlTestToleranceMs = urlTestTolStr.toIntOrNull()?.coerceIn(10, 5000) ?: 50,
@@ -130,9 +122,14 @@ internal fun AutoSelectSettingsSubScreen(
     }
 
     val previewWinner = remember(profiles, draftSettings, selectedProfileId) {
+        val previewMode = if (settings.selectionModeEnum == SelectionMode.FALLBACK) {
+            SelectionMode.FALLBACK.key
+        } else {
+            SelectionMode.URLTEST.key
+        }
         LatencyProber.selectBestNode(
             profiles = profiles,
-            settings = draftSettings,
+            settings = draftSettings.copy(selectionMode = previewMode),
             currentSelectedId = selectedProfileId
         )
     }
@@ -243,40 +240,7 @@ internal fun AutoSelectSettingsSubScreen(
                     }
                 }
 
-                // 1. Selection Strategy
-                item {
-                    SubScreenBlockCard(title = strings.autoSelectStrategySection) {
-                        Spacer(Modifier.height(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            StrategyChoiceCard(
-                                icon = Icons.Outlined.Bolt,
-                                title = strings.modeUrlTest,
-                                description = strings.autoSelectUrlTestDesc,
-                                selected = mode == SelectionMode.URLTEST,
-                                onClick = { mode = SelectionMode.URLTEST },
-                                modifier = Modifier.testTag("autoselect_strategy_urltest")
-                            )
-                            StrategyChoiceCard(
-                                icon = Icons.Outlined.SwapHoriz,
-                                title = strings.modeFallback,
-                                description = strings.autoSelectFallbackDesc,
-                                selected = mode == SelectionMode.FALLBACK,
-                                onClick = { mode = SelectionMode.FALLBACK },
-                                modifier = Modifier.testTag("autoselect_strategy_fallback")
-                            )
-                            StrategyChoiceCard(
-                                icon = Icons.Outlined.TouchApp,
-                                title = strings.modeManual,
-                                description = strings.autoSelectManualDesc,
-                                selected = mode == SelectionMode.MANUAL,
-                                onClick = { mode = SelectionMode.MANUAL },
-                                modifier = Modifier.testTag("autoselect_strategy_manual")
-                            )
-                        }
-                    }
-                }
-
-                // 2. Probing & Switch Thresholds
+                // 1. Probing & Switch Thresholds
                 item {
                     SubScreenBlockCard(title = strings.autoSelectThresholdsSection) {
                         Spacer(Modifier.height(10.dp))
@@ -347,32 +311,28 @@ internal fun AutoSelectSettingsSubScreen(
                             }
                         }
 
-                        androidx.compose.animation.AnimatedVisibility(visible = mode == SelectionMode.FALLBACK) {
-                            Column {
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = fallbackTolStr,
-                                    onValueChange = { fallbackTolStr = it.filter(Char::isDigit).take(4) },
-                                    label = { Text(strings.autoSelectFallbackTolerance) },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("autoselect_fallback_tolerance_input")
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = fallbackTolStr,
+                            onValueChange = { fallbackTolStr = it.filter(Char::isDigit).take(4) },
+                            label = { Text(strings.autoSelectFallbackTolerance) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autoselect_fallback_tolerance_input")
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(150, 300, 500, 1000).forEach { ms ->
+                                FilterChip(
+                                    selected = fallbackTolStr == ms.toString(),
+                                    onClick = { fallbackTolStr = ms.toString() },
+                                    label = { Text("$ms ms", maxLines = 1, softWrap = false) }
                                 )
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    listOf(150, 300, 500, 1000).forEach { ms ->
-                                        FilterChip(
-                                            selected = fallbackTolStr == ms.toString(),
-                                            onClick = { fallbackTolStr = ms.toString() },
-                                            label = { Text("$ms ms", maxLines = 1, softWrap = false) }
-                                        )
-                                    }
-                                }
                             }
                         }
 
@@ -507,7 +467,6 @@ internal fun AutoSelectSettingsSubScreen(
                             onClick = {
                                 onSaveAutoSelectSettings {
                                     it.copy(
-                                        selectionMode = draftSettings.selectionMode,
                                         urlTestEndpoint = draftSettings.urlTestEndpoint,
                                         urlTestIntervalSec = draftSettings.urlTestIntervalSec,
                                         urlTestToleranceMs = draftSettings.urlTestToleranceMs,
@@ -528,7 +487,6 @@ internal fun AutoSelectSettingsSubScreen(
 
                         OutlinedButton(
                             onClick = {
-                                mode = SelectionMode.URLTEST
                                 endpoint = "https://www.gstatic.com/generate_204"
                                 intervalStr = "300"
                                 urlTestTolStr = "50"
@@ -555,67 +513,6 @@ internal fun AutoSelectSettingsSubScreen(
 
                 item { Spacer(Modifier.height(12.dp)) }
             }
-        }
-    }
-}
-
-@Composable
-private fun StrategyChoiceCard(
-    icon: ImageVector,
-    title: String,
-    description: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        border = if (selected) {
-            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
-        },
-        modifier = modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                )
-            }
-            RadioButton(selected = selected, onClick = null)
         }
     }
 }

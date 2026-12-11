@@ -10,4 +10,10 @@
     <string name="vpn_silent_channel_description">Minimal silent notification for discreet background operation</string>
     <string name="vpn_notification_discreet_title">Network sync</string>
     <string name="vpn_notification_discreet_text">Service active</string>
+    <string name="qs_tile_label">Hasuap VPN</string>
+    <string name="qs_tile_connected">Protected</string>
+    <string name="qs_tile_proxy">Proxy active</string>
+    <string name="qs_tile_connecting">Connecting…</string>
+    <string name="qs_tile_disconnected">Off</string>
+    <string name="qs_tile_error">Error</string>
 </resources>

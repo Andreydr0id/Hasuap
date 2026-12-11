@@ -308,12 +308,34 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
             require(profileId.isNotBlank())
             val ref = profilesCol(uid).document(profileId)
             path = ref.path
-            ref.update(
-                mapOf(
-                    "favorite" to favorite,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val updates = buildMap<String, Any> {
+                put("favorite", favorite)
+                if (favorite) put("lowPriority", false)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun setLowPriority(profileId: String, lowPriority: Boolean): Result<Unit> {
+        var path = "users/unauthenticated/profiles/$profileId"
+        return try {
+            val uid = requireUserId()
+            require(profileId.isNotBlank())
+            val ref = profilesCol(uid).document(profileId)
+            path = ref.path
+            val updates = buildMap<String, Any> {
+                put("lowPriority", lowPriority)
+                if (lowPriority) put("favorite", false)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            ref.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -48,6 +49,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -91,6 +93,7 @@ import com.example.core.ServiceReachabilityChecker
 import com.example.data.CoreEnginePreference
 import com.example.data.TunnelMode
 import com.example.i18n.LocalStrings
+import com.example.model.ConnectionState
 import com.example.model.CustomQuickTile
 import com.example.model.CustomServiceTile
 import com.example.model.QuickSetupTileId
@@ -156,7 +159,9 @@ fun TileEditorSheet(
     ) -> Unit,
     onDeleteCustomQuickTile: (String) -> Unit,
     onSaveCustomServiceTile: (CustomServiceTile, Boolean) -> Unit,
-    onDeleteCustomServiceTile: (String) -> Unit
+    onDeleteCustomServiceTile: (String) -> Unit,
+    connectionState: ConnectionState = ConnectionState.DISCONNECTED,
+    onRequestAddSystemTile: (() -> Unit)? = null
 ) {
     if (!isOpen) return
 
@@ -187,7 +192,8 @@ fun TileEditorSheet(
         activeProfile,
         profiles,
         routingRules,
-        strings
+        strings,
+        connectionState
     ) {
         activeQuickTileIds.mapNotNull { id ->
             val meta = resolveQuickTilePresentationById(
@@ -200,7 +206,8 @@ fun TileEditorSheet(
                 activeProfile = activeProfile,
                 profiles = profiles,
                 routingRules = routingRules,
-                strings = strings
+                strings = strings,
+                connectionState = connectionState
             ) ?: return@mapNotNull null
             EditorTileItem(
                 id = meta.id,
@@ -224,7 +231,8 @@ fun TileEditorSheet(
         activeProfile,
         profiles,
         routingRules,
-        strings
+        strings,
+        connectionState
     ) {
         val customHidden = TileOrderManager.availableCustomQuickTiles(activeQuickTileIds, customQuickTiles)
             .map { custom ->
@@ -248,7 +256,14 @@ fun TileEditorSheet(
                 )
             }
         val builtInHidden = TileOrderManager.availableQuickSetupTiles(activeQuickTileIds).map { enumId ->
-            val meta = resolveQuickTilePresentation(enumId, settings, tunnelMode, discreetNotification, strings)
+            val meta = resolveQuickTilePresentation(
+                tileId = enumId,
+                settings = settings,
+                tunnelMode = tunnelMode,
+                discreetNotification = discreetNotification,
+                strings = strings,
+                connectionState = connectionState
+            )
             EditorTileItem(
                 id = enumId.id,
                 title = meta.label,
@@ -487,6 +502,34 @@ fun TileEditorSheet(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (selectedTab == TileEditorTab.QUICK_SETUP && onRequestAddSystemTile != null) {
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRequestAddSystemTile()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("tile_editor_add_system_qs_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Widgets,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = strings.qsSystemTileAddAction,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Text(

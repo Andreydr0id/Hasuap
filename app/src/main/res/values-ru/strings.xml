@@ -5,4 +5,10 @@
     <string name="vpn_notification_connected">Подключено • %1$s</string>
     <string name="vpn_notification_control_plane">Туннель активен (контрольный режим) • %1$s</string>
     <string name="vpn_notification_disconnect">Отключить</string>
+    <string name="qs_tile_label">Hasuap VPN</string>
+    <string name="qs_tile_connected">Подключено</string>
+    <string name="qs_tile_proxy">Прокси активен</string>
+    <string name="qs_tile_connecting">Подключение…</string>
+    <string name="qs_tile_disconnected">Отключено</string>
+    <string name="qs_tile_error">Ошибка</string>
 </resources>

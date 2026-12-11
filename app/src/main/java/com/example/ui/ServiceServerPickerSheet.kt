@@ -9,7 +9,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -94,7 +96,7 @@ import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoTextStyle
 import com.example.viewmodel.ServicePickerUiState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ServiceServerPickerSheet(
     state: ServicePickerUiState,
@@ -109,7 +111,9 @@ fun ServiceServerPickerSheet(
     onSelectScope: (String) -> Unit,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
-    onApplyServer: (VpnProfile) -> Unit
+    onApplyServer: (VpnProfile) -> Unit,
+    onToggleFavorite: (VpnProfile) -> Unit,
+    onToggleLowPriority: (VpnProfile) -> Unit
 ) {
     if (!state.isOpen) return
 
@@ -500,153 +504,181 @@ fun ServiceServerPickerSheet(
                 exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
             ) {
                 best?.let { winner ->
-                    val isAlreadyActive = winner.profile.id == activeProfileId && isConnected
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = semantic.pingFast.copy(alpha = 0.11f),
-                        border = BorderStroke(1.2.dp, semantic.pingFast.copy(alpha = 0.42f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("service_picker_best_card")
-                    ) {
-                        Column(
+                    val liveWinnerProfile = remember(profiles, winner.profile) {
+                        profiles.firstOrNull { it.id == winner.profile.id } ?: winner.profile
+                    }
+                    val isAlreadyActive = liveWinnerProfile.id == activeProfileId && isConnected
+                    var bestMenuExpanded by remember(liveWinnerProfile.id) { mutableStateOf(false) }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = semantic.pingFast.copy(alpha = 0.11f),
+                            border = BorderStroke(1.2.dp, semantic.pingFast.copy(alpha = 0.42f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        bestMenuExpanded = true
+                                    }
+                                )
+                                .testTag("service_picker_best_card")
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.EmojiEvents,
-                                        contentDescription = null,
-                                        tint = semantic.pingFast,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = String.format(strings.servicePickerBestFor, state.activeTarget.name),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = semantic.pingFast,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = semantic.pingFast.copy(alpha = 0.18f)
-                                ) {
-                                    Text(
-                                        text = "${winner.latencyMs} ms",
-                                        style = MonoTextStyle.copy(
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = semantic.pingFast,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = winner.profile.name.ifBlank { winner.profile.address },
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            append(winner.profile.protocol.uppercase())
-                                            if (winner.profile.security.isNotBlank() &&
-                                                !winner.profile.security.equals("none", ignoreCase = true)
-                                            ) {
-                                                append(" · ").append(winner.profile.security.uppercase())
-                                            }
-                                            if (winner.httpCode > 0) {
-                                                append(" · HTTP ").append(winner.httpCode)
-                                            }
-                                        },
-                                        style = MonoTextStyle.copy(fontSize = 11.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                if (isAlreadyActive) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.EmojiEvents,
+                                            contentDescription = null,
+                                            tint = semantic.pingFast,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = String.format(strings.servicePickerBestFor, state.activeTarget.name),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = semantic.pingFast,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         color = semantic.pingFast.copy(alpha = 0.18f)
                                     ) {
+                                        Text(
+                                            text = "${winner.latencyMs} ms",
+                                            style = MonoTextStyle.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = semantic.pingFast,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = liveWinnerProfile.name.ifBlank { liveWinnerProfile.address },
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            ServerPriorityIndicators(liveWinnerProfile)
+                                        }
+                                        Text(
+                                            text = buildString {
+                                                append(liveWinnerProfile.protocol.uppercase())
+                                                if (liveWinnerProfile.security.isNotBlank() &&
+                                                    !liveWinnerProfile.security.equals("none", ignoreCase = true)
+                                                ) {
+                                                    append(" · ").append(liveWinnerProfile.security.uppercase())
+                                                }
+                                                if (winner.httpCode > 0) {
+                                                    append(" · HTTP ").append(winner.httpCode)
+                                                }
+                                            },
+                                            style = MonoTextStyle.copy(fontSize = 11.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    if (isAlreadyActive) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = semantic.pingFast.copy(alpha = 0.18f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = semantic.pingFast,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = strings.servicePickerActive,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = semantic.pingFast,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                applyWithCleanDismiss(liveWinnerProfile)
+                                            },
+                                            enabled = !isApplying,
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = semantic.pingFast,
+                                                contentColor = Color.Black
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = 42.dp)
+                                                .testTag("service_picker_apply_best")
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.CheckCircle,
+                                                imageVector = Icons.Rounded.Bolt,
                                                 contentDescription = null,
-                                                tint = semantic.pingFast,
                                                 modifier = Modifier.size(16.dp)
                                             )
+                                            Spacer(Modifier.width(4.dp))
                                             Text(
-                                                text = strings.servicePickerActive,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = semantic.pingFast,
+                                                text = if (isConnected) strings.servicePickerSwitch else strings.servicePickerConnect,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
                                         }
                                     }
-                                } else {
-                                    Button(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            applyWithCleanDismiss(winner.profile)
-                                        },
-                                        enabled = !isApplying,
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = semantic.pingFast,
-                                            contentColor = Color.Black
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 42.dp)
-                                            .testTag("service_picker_apply_best")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Bolt,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            text = if (isConnected) strings.servicePickerSwitch else strings.servicePickerConnect,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
                                 }
                             }
                         }
+                        ServerPriorityDropdownMenu(
+                            expanded = bestMenuExpanded,
+                            profile = liveWinnerProfile,
+                            onDismissRequest = { bestMenuExpanded = false },
+                            onToggleFavorite = { onToggleFavorite(liveWinnerProfile) },
+                            onToggleLowPriority = { onToggleLowPriority(liveWinnerProfile) }
+                        )
                     }
                 }
             }
@@ -700,18 +732,24 @@ fun ServiceServerPickerSheet(
                     )
                     ServerMatchResultsList(
                         results = state.results,
+                        profiles = profiles,
                         activeProfileId = activeProfileId,
                         isConnected = isConnected,
                         onApplyServer = applyWithCleanDismiss,
+                        onToggleFavorite = onToggleFavorite,
+                        onToggleLowPriority = onToggleLowPriority,
                         modifier = Modifier.heightIn(max = 260.dp)
                     )
                 }
                 else -> {
                     ServerMatchResultsList(
                         results = state.results,
+                        profiles = profiles,
                         activeProfileId = activeProfileId,
                         isConnected = isConnected,
                         onApplyServer = applyWithCleanDismiss,
+                        onToggleFavorite = onToggleFavorite,
+                        onToggleLowPriority = onToggleLowPriority,
                         modifier = Modifier.heightIn(max = 340.dp)
                     )
                 }
@@ -723,9 +761,12 @@ fun ServiceServerPickerSheet(
 @Composable
 private fun ServerMatchResultsList(
     results: List<ServerServiceMatchResult>,
+    profiles: List<VpnProfile>,
     activeProfileId: String?,
     isConnected: Boolean,
     onApplyServer: (VpnProfile) -> Unit,
+    onToggleFavorite: (VpnProfile) -> Unit,
+    onToggleLowPriority: (VpnProfile) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -741,30 +782,42 @@ private fun ServerMatchResultsList(
             key = { idx, item -> item.profile.id.takeIf { it.isNotBlank() }?.let { "${it}_$idx" } ?: "row_$idx" }
         ) { index, item ->
             val rank = if (item.status == ServerMatchStatus.AVAILABLE) index + 1 else null
+            val liveProfile = remember(profiles, item.profile) {
+                profiles.firstOrNull { it.id == item.profile.id } ?: item.profile
+            }
             ServerMatchRow(
                 item = item,
+                liveProfile = liveProfile,
                 rank = rank,
-                isActive = item.profile.id == activeProfileId,
+                isActive = liveProfile.id == activeProfileId,
                 isConnected = isConnected,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onApplyServer(item.profile)
-                }
+                    onApplyServer(liveProfile)
+                },
+                onToggleFavorite = { onToggleFavorite(liveProfile) },
+                onToggleLowPriority = { onToggleLowPriority(liveProfile) }
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ServerMatchRow(
     item: ServerServiceMatchResult,
+    liveProfile: VpnProfile,
     rank: Int?,
     isActive: Boolean,
     isConnected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onToggleLowPriority: () -> Unit
 ) {
     val strings = LocalStrings.current
     val semantic = LocalSemanticColors.current
+    val haptic = LocalHapticFeedback.current
+    var menuExpanded by remember(liveProfile.id) { mutableStateOf(false) }
 
     val statusColor by animateColorAsState(
         targetValue = when (item.status) {
@@ -806,142 +859,158 @@ private fun ServerMatchRow(
 
     val canTap = item.status == ServerMatchStatus.AVAILABLE || item.status == ServerMatchStatus.GEO_BLOCKED
 
-    Surface(
-        onClick = onClick,
-        enabled = canTap,
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        border = if (item.status == ServerMatchStatus.AVAILABLE) {
-            BorderStroke(1.dp, statusColor.copy(alpha = 0.25f))
-        } else null,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .testTag("service_picker_row_${item.profile.id}")
-    ) {
-        Row(
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = containerColor,
+            border = if (item.status == ServerMatchStatus.AVAILABLE) {
+                BorderStroke(1.dp, statusColor.copy(alpha = 0.25f))
+            } else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .heightIn(min = 54.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    onClick = { if (canTap) onClick() },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuExpanded = true
+                    }
+                )
+                .testTag("service_picker_row_${liveProfile.id}")
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(statusColor.copy(alpha = if (item.status == ServerMatchStatus.PENDING) 0.08f else 0.16f)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                when (item.status) {
-                    ServerMatchStatus.CHECKING -> CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 1.8.dp,
-                        color = statusColor
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(statusColor.copy(alpha = if (item.status == ServerMatchStatus.PENDING) 0.08f else 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (item.status) {
+                        ServerMatchStatus.CHECKING -> CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = statusColor
+                        )
+                        ServerMatchStatus.AVAILABLE -> Text(
+                            text = "#${rank ?: 1}",
+                            style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                            color = statusColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        ServerMatchStatus.GEO_BLOCKED -> Icon(
+                            imageVector = Icons.Rounded.PublicOff,
+                            contentDescription = strings.serviceCheckGeo,
+                            tint = statusColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        ServerMatchStatus.BLOCKED -> Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = strings.serviceCheckBlocked,
+                            tint = statusColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        ServerMatchStatus.PENDING -> Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(statusColor.copy(alpha = 0.45f))
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = liveProfile.name.ifBlank { liveProfile.address },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (item.status == ServerMatchStatus.BLOCKED) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        ServerPriorityIndicators(liveProfile)
+                        if (isActive) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = strings.servicePickerActive,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = buildString {
+                            append(liveProfile.protocol.uppercase())
+                            if (liveProfile.security.isNotBlank() &&
+                                !liveProfile.security.equals("none", ignoreCase = true)
+                            ) {
+                                append(" · ").append(liveProfile.security.uppercase())
+                            }
+                            if (item.engineTag.isNotBlank()) {
+                                append(" · ").append(item.engineTag)
+                            }
+                        },
+                        style = MonoTextStyle.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    ServerMatchStatus.AVAILABLE -> Text(
-                        text = "#${rank ?: 1}",
-                        style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = statusText,
+                        style = if (item.status == ServerMatchStatus.AVAILABLE) {
+                            MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium)
+                        },
                         color = statusColor,
                         maxLines = 1,
                         softWrap = false
                     )
-                    ServerMatchStatus.GEO_BLOCKED -> Icon(
-                        imageVector = Icons.Rounded.PublicOff,
-                        contentDescription = strings.serviceCheckGeo,
-                        tint = statusColor,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    ServerMatchStatus.BLOCKED -> Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = strings.serviceCheckBlocked,
-                        tint = statusColor,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    ServerMatchStatus.PENDING -> Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(statusColor.copy(alpha = 0.45f))
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = item.profile.name.ifBlank { item.profile.address },
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (item.status == ServerMatchStatus.BLOCKED) {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isActive) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = strings.servicePickerActive,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
+                    if (item.status == ServerMatchStatus.AVAILABLE && !(isActive && isConnected)) {
+                        Text(
+                            text = if (isConnected) strings.servicePickerSwitch else strings.servicePickerConnect,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
-                }
-                Text(
-                    text = buildString {
-                        append(item.profile.protocol.uppercase())
-                        if (item.profile.security.isNotBlank() &&
-                            !item.profile.security.equals("none", ignoreCase = true)
-                        ) {
-                            append(" · ").append(item.profile.security.uppercase())
-                        }
-                        if (item.engineTag.isNotBlank()) {
-                            append(" · ").append(item.engineTag)
-                        }
-                    },
-                    style = MonoTextStyle.copy(fontSize = 10.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = statusText,
-                    style = if (item.status == ServerMatchStatus.AVAILABLE) {
-                        MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    } else {
-                        MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium)
-                    },
-                    color = statusColor,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                if (item.status == ServerMatchStatus.AVAILABLE && !(isActive && isConnected)) {
-                    Text(
-                        text = if (isConnected) strings.servicePickerSwitch else strings.servicePickerConnect,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
             }
         }
+        ServerPriorityDropdownMenu(
+            expanded = menuExpanded,
+            profile = liveProfile,
+            onDismissRequest = { menuExpanded = false },
+            onToggleFavorite = onToggleFavorite,
+            onToggleLowPriority = onToggleLowPriority
+        )
     }
 }
 

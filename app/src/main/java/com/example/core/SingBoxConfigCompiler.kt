@@ -224,6 +224,10 @@ object SingBoxConfigCompiler {
                 .ifEmpty { validProfiles }
 
             var autoPool = filteredCandidates
+            val nonLowAuto = autoPool.filterNot { it.lowPriority }
+            if (nonLowAuto.isNotEmpty()) {
+                autoPool = nonLowAuto
+            }
             if (rulesCfg.preferFavorites) {
                 val favs = autoPool.filter { it.favorite && it.lastPingMs != LatencyProber.PING_TIMEOUT }
                     .ifEmpty { autoPool.filter { it.favorite } }
@@ -259,7 +263,13 @@ object SingBoxConfigCompiler {
                 val orderedFallback = if (rulesCfg.fallbackSortByPing) {
                     prioritized.sortedWith(
                         compareBy<VpnProfile>(
-                            { p -> if (rulesCfg.preferFavorites && p.favorite) 0 else 1 },
+                            { p ->
+                                when {
+                                    p.lowPriority -> 2
+                                    rulesCfg.preferFavorites && p.favorite -> 0
+                                    else -> 1
+                                }
+                            },
                             { p -> if (prefTokens.isNotEmpty() && LatencyProber.matchesAnyToken(p, prefTokens)) 0 else 1 },
                             { p ->
                                 when {

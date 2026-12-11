@@ -13,23 +13,36 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import kotlin.coroutines.resume
 
 object LatencyProber {
     const val PING_UNTESTED = -1
     const val PING_TIMEOUT = -2
     private const val TIMEOUT_MS = 3500
+    private const val DNS_TIMEOUT_MS = 2000L
+    private const val HARD_PROBE_TIMEOUT_MS = 5500L
     private val IPV4_LITERAL = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
+    private val probeThreadCounter = AtomicInteger(1)
+    private val probeExecutor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "hasuap-probe-${probeThreadCounter.getAndIncrement()}").apply {
+            isDaemon = true
+        }
+    }
 
     @Volatile
     private var appContext: Context? = null
@@ -46,58 +59,74 @@ object LatencyProber {
     /**
      * Direct TCP connect (and TLS handshake check for plain TLS nodes) latency measurement,
      * always bypassing any active VPN tunnel, FakeIP DNS, and system/local proxy.
+     * Protected by strict coroutine & socket deadlines so it can never hang indefinitely.
      * Returns RTT in milliseconds (1..60000) or [PING_TIMEOUT] (-2) when unreachable.
      */
-    suspend fun measureProfile(profile: VpnProfile): Int = withContext(Dispatchers.IO) {
+    suspend fun measureProfile(profile: VpnProfile): Int {
         val host = profile.address.trim()
         val port = profile.port.coerceIn(1, 65535)
-        if (host.isBlank()) return@withContext PING_TIMEOUT
+        if (host.isBlank()) return PING_TIMEOUT
 
-        return@withContext try {
-            val physicalNet = findPhysicalNetwork()
-            val address = resolveDirect(host, physicalNet)
-            Socket(Proxy.NO_PROXY).use { socket ->
-                socket.tcpNoDelay = true
-                if (physicalNet != null) {
-                    runCatching { physicalNet.bindSocket(socket) }
-                }
-                val startNs = System.nanoTime()
-                socket.connect(InetSocketAddress(address, port), TIMEOUT_MS)
-                val tcpMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-                    .toInt().coerceIn(1, 60000)
+        val physicalNet = findPhysicalNetwork()
+        val address = resolveDirectWithTimeout(host, physicalNet) ?: return PING_TIMEOUT
 
-                // For plain TLS (non-Reality) measure handshake over the same bound direct socket
-                if (profile.securityEnum == SecurityMode.TLS && tcpMs < 1500) {
-                    val sni = profile.sni.ifBlank { host }
-                    runCatching {
-                        val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                        (sslFactory.createSocket(socket, sni, port, true) as SSLSocket).use { ssl ->
+        return withTimeoutOrNull(HARD_PROBE_TIMEOUT_MS) {
+            runSocketProbe { socketRef, sslRef ->
+                try {
+                    val socket = Socket(Proxy.NO_PROXY)
+                    socketRef.set(socket)
+                    socket.tcpNoDelay = true
+                    socket.soTimeout = TIMEOUT_MS
+                    if (physicalNet != null) {
+                        runCatching { physicalNet.bindSocket(socket) }
+                    }
+                    val startNs = System.nanoTime()
+                    socket.connect(InetSocketAddress(address, port), TIMEOUT_MS)
+                    val tcpMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                        .toInt().coerceIn(1, 60000)
+
+                    // For plain TLS (non-Reality) measure handshake over the same bound direct socket
+                    if (profile.securityEnum == SecurityMode.TLS && tcpMs < 1500) {
+                        val sni = profile.sni.ifBlank { host }
+                        runCatching {
+                            val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                            val ssl = sslFactory.createSocket(socket, sni, port, true) as SSLSocket
+                            sslRef.set(ssl)
                             ssl.soTimeout = TIMEOUT_MS
                             ssl.startHandshake()
+                            val tlsMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                                .toInt().coerceIn(1, 60000)
+                            return@runSocketProbe tlsMs
                         }
                     }
+                    tcpMs
+                } catch (_: Exception) {
+                    PING_TIMEOUT
+                } finally {
+                    runCatching { sslRef.getAndSet(null)?.close() }
+                    runCatching { socketRef.getAndSet(null)?.close() }
                 }
-                val totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-                    .toInt().coerceIn(1, 60000)
-                if (profile.securityEnum == SecurityMode.TLS) totalMs else tcpMs
             }
-        } catch (_: Exception) {
-            PING_TIMEOUT
-        }
+        } ?: PING_TIMEOUT
     }
 
     /**
      * Direct TCP connect latency test to [host]:[port], bypassing any active VPN tunnel or proxy.
      */
-    suspend fun measureTcpEndpoint(host: String, port: Int, timeoutMs: Int = 2000): Int =
-        withContext(Dispatchers.IO) {
-            val trimmed = host.trim()
-            if (trimmed.isEmpty() || port !in 1..65535) return@withContext PING_TIMEOUT
-            try {
-                val physicalNet = findPhysicalNetwork()
-                val address = resolveDirect(trimmed, physicalNet)
-                Socket(Proxy.NO_PROXY).use { socket ->
+    suspend fun measureTcpEndpoint(host: String, port: Int, timeoutMs: Int = 2000): Int {
+        val trimmed = host.trim()
+        if (trimmed.isEmpty() || port !in 1..65535) return PING_TIMEOUT
+
+        val physicalNet = findPhysicalNetwork()
+        val address = resolveDirectWithTimeout(trimmed, physicalNet) ?: return PING_TIMEOUT
+
+        return withTimeoutOrNull(timeoutMs.coerceIn(500, 10000) + 1500L) {
+            runSocketProbe { socketRef, _ ->
+                try {
+                    val socket = Socket(Proxy.NO_PROXY)
+                    socketRef.set(socket)
                     socket.tcpNoDelay = true
+                    socket.soTimeout = timeoutMs
                     if (physicalNet != null) {
                         runCatching { physicalNet.bindSocket(socket) }
                     }
@@ -105,26 +134,61 @@ object LatencyProber {
                     socket.connect(InetSocketAddress(address, port), timeoutMs)
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
                         .toInt().coerceIn(1, 60000)
+                } catch (_: Exception) {
+                    PING_TIMEOUT
+                } finally {
+                    runCatching { socketRef.getAndSet(null)?.close() }
                 }
-            } catch (_: Exception) {
-                PING_TIMEOUT
+            }
+        } ?: PING_TIMEOUT
+    }
+
+    private suspend fun runSocketProbe(
+        block: (socketRef: AtomicReference<Socket?>, sslRef: AtomicReference<SSLSocket?>) -> Int
+    ): Int = suspendCancellableCoroutine { cont ->
+        val socketRef = AtomicReference<Socket?>(null)
+        val sslRef = AtomicReference<SSLSocket?>(null)
+        val future = probeExecutor.submit {
+            val res = runCatching { block(socketRef, sslRef) }.getOrDefault(PING_TIMEOUT)
+            if (cont.isActive) {
+                cont.resume(res)
             }
         }
-
-    private fun resolveDirect(host: String, physicalNet: Network?): InetAddress {
-        val clean = host.trim('[', ']')
-        if (IPV4_LITERAL.matches(clean) || clean.contains(':')) {
-            return InetAddress.getByName(clean)
+        cont.invokeOnCancellation {
+            runCatching { sslRef.getAndSet(null)?.close() }
+            runCatching { socketRef.getAndSet(null)?.close() }
+            future.cancel(true)
         }
-        val candidates = if (physicalNet != null) {
-            runCatching { physicalNet.getAllByName(clean) }.getOrNull()
-        } else {
-            null
-        } ?: InetAddress.getAllByName(clean)
+    }
 
-        // Filter out FakeIP addresses (198.18.0.0/15) if a fallback resolver ever returned one
-        val real = candidates.filterNot { isFakeIp(it) }.ifEmpty { candidates.toList() }
-        return real.firstOrNull { it is Inet4Address } ?: real.first()
+    private suspend fun resolveDirectWithTimeout(host: String, physicalNet: Network?): InetAddress? {
+        val clean = host.trim('[', ']')
+        if (clean.isEmpty()) return null
+        if (IPV4_LITERAL.matches(clean) || clean.contains(':')) {
+            return runCatching { InetAddress.getByName(clean) }.getOrNull()
+        }
+        return withTimeoutOrNull(DNS_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                val future = probeExecutor.submit {
+                    val resolved = runCatching {
+                        val candidates = if (physicalNet != null) {
+                            runCatching { physicalNet.getAllByName(clean) }.getOrNull()
+                        } else {
+                            null
+                        } ?: InetAddress.getAllByName(clean)
+                        val real = candidates.filterNot { isFakeIp(it) }
+                        val pool = if (real.isNotEmpty()) real else {
+                            if (physicalNet == null) emptyList() else candidates.toList()
+                        }
+                        pool.firstOrNull { it is Inet4Address } ?: pool.firstOrNull()
+                    }.getOrNull()
+                    if (cont.isActive) {
+                        cont.resume(resolved)
+                    }
+                }
+                cont.invokeOnCancellation { future.cancel(true) }
+            }
+        }
     }
 
     private fun isFakeIp(addr: InetAddress): Boolean {
@@ -152,11 +216,24 @@ object LatencyProber {
                 }
             }
             @Suppress("DEPRECATION")
-            cm.allNetworks.firstOrNull { net ->
-                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            }
+            cm.allNetworks
+                .mapNotNull { net ->
+                    val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    var score = 0
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 100
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)) score += 50
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 20
+                    else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 15
+                    else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) score += 10
+                    net to score
+                }
+                .maxByOrNull { it.second }
+                ?.first
         }.getOrNull()
     }
 
@@ -189,7 +266,9 @@ object LatencyProber {
         val pairs = profiles.map { profile ->
             async(Dispatchers.IO) {
                 gate.withPermit {
-                    val ping = measureProfile(profile)
+                    val ping = withTimeoutOrNull(HARD_PROBE_TIMEOUT_MS + 1000L) {
+                        measureProfile(profile)
+                    } ?: PING_TIMEOUT
                     onNodeMeasured(profile.id, ping)
                     profile.id to ping
                 }
@@ -232,10 +311,17 @@ object LatencyProber {
     ): List<VpnProfile> {
         if (candidates.isEmpty()) return emptyList()
         val preferred = rules.preferredTokens()
-        if (!rules.preferFavorites && preferred.isEmpty()) return candidates
+        val hasLowPriority = candidates.any { it.lowPriority }
+        if (!rules.preferFavorites && preferred.isEmpty() && !hasLowPriority) return candidates
         return candidates.sortedWith(
             compareBy<VpnProfile>(
-                { p -> if (rules.preferFavorites && p.favorite) 0 else 1 },
+                { p ->
+                    when {
+                        p.lowPriority -> 2
+                        rules.preferFavorites && p.favorite -> 0
+                        else -> 1
+                    }
+                },
                 { p -> if (preferred.isNotEmpty() && matchesAnyToken(p, preferred)) 0 else 1 }
             )
         )
@@ -276,7 +362,7 @@ object LatencyProber {
         val reachable = filtered.filter { it.lastPingMs > 0 }
         if (reachable.isEmpty()) {
             val prioritized = prioritizeAutoCandidates(filtered, rules)
-            return if (current != null && prioritized.any { it.id == current.id }) {
+            return if (current != null && !current.lowPriority && prioritized.any { it.id == current.id }) {
                 current
             } else {
                 prioritized.firstOrNull() ?: current ?: profiles.first()
@@ -284,6 +370,10 @@ object LatencyProber {
         }
 
         var pool = reachable
+        val nonLow = pool.filterNot { it.lowPriority }
+        if (nonLow.isNotEmpty()) {
+            pool = nonLow
+        }
         if (rules.preferFavorites) {
             val favs = pool.filter { it.favorite }
             if (favs.isNotEmpty()) pool = favs

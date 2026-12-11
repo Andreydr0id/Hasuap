@@ -135,7 +135,28 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
     override suspend fun toggleFavorite(profileId: String, favorite: Boolean): Result<Unit> = mutate { snap ->
         require(profileId.isNotBlank())
         snap.copy(
-            profiles = snap.profiles.map { if (it.id == profileId) it.copy(favorite = favorite) else it }
+            profiles = snap.profiles.map {
+                if (it.id == profileId) {
+                    it.copy(
+                        favorite = favorite,
+                        lowPriority = if (favorite) false else it.lowPriority
+                    )
+                } else it
+            }
+        ) to Unit
+    }
+
+    override suspend fun setLowPriority(profileId: String, lowPriority: Boolean): Result<Unit> = mutate { snap ->
+        require(profileId.isNotBlank())
+        snap.copy(
+            profiles = snap.profiles.map {
+                if (it.id == profileId) {
+                    it.copy(
+                        lowPriority = lowPriority,
+                        favorite = if (lowPriority) false else it.favorite
+                    )
+                } else it
+            }
         ) to Unit
     }
 
@@ -315,6 +336,7 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
         p.subscriptionId?.takeIf { it.isNotBlank() }?.let { put("subscriptionId", it) }
         put("rawUri", p.rawUri)
         put("favorite", p.favorite)
+        put("lowPriority", p.lowPriority)
         put("lastPingMs", p.lastPingMs)
     }
 
@@ -359,6 +381,7 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
                     subscriptionId = o.optString("subscriptionId").takeIf { it.isNotBlank() },
                     rawUri = o.optString("rawUri"),
                     favorite = o.optBoolean("favorite", false),
+                    lowPriority = o.optBoolean("lowPriority", false),
                     lastPingMs = o.optInt("lastPingMs", -1)
                 )
             }.getOrNull()

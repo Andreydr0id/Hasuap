@@ -176,6 +176,7 @@ data class VpnProfile(
     val subscriptionId: String? = null,
     val rawUri: String = "",
     val favorite: Boolean = false,
+    val lowPriority: Boolean = false,
     val lastPingMs: Int = -1,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -211,6 +212,7 @@ data class VpnProfile(
         }
         put("rawUri", rawUri.take(4096))
         put("favorite", favorite)
+        put("lowPriority", lowPriority)
         put("lastPingMs", lastPingMs.coerceIn(-2, 60000))
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
@@ -551,7 +553,6 @@ data class TunnelSettings(
     fun applyPreset(preset: IncyPreset): TunnelSettings = when (preset) {
         IncyPreset.BALANCED -> copy(
             activePreset = preset.key,
-            selectionMode = SelectionMode.URLTEST.key,
             tlsConfig = tlsConfig.copy(
                 fragmentEnabled = false,
                 recordFragmentEnabled = false,
@@ -570,7 +571,6 @@ data class TunnelSettings(
         )
         IncyPreset.ANTI_DPI -> copy(
             activePreset = preset.key,
-            selectionMode = SelectionMode.URLTEST.key,
             tlsConfig = tlsConfig.copy(
                 fragmentEnabled = true,
                 fragmentPackets = "tlshello",
@@ -611,7 +611,6 @@ data class TunnelSettings(
         )
         IncyPreset.REGIONAL -> copy(
             activePreset = preset.key,
-            selectionMode = SelectionMode.URLTEST.key,
             routingFlags = routingFlags.copy(
                 bypassLan = true,
                 bypassRegion = true,

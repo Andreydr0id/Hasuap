@@ -97,7 +97,13 @@ object XrayConfigCompiler {
                 .sortedWith(
                     compareBy<VpnProfile>(
                         { p -> if (p.id == selectedProfileId) -1 else 0 },
-                        { p -> if (rulesCfg.preferFavorites && p.favorite) 0 else 1 },
+                        { p ->
+                            when {
+                                p.lowPriority -> 2
+                                rulesCfg.preferFavorites && p.favorite -> 0
+                                else -> 1
+                            }
+                        },
                         { p -> if (prefTokens.isNotEmpty() && LatencyProber.matchesAnyToken(p, prefTokens)) 0 else 1 },
                         { p ->
                             when {

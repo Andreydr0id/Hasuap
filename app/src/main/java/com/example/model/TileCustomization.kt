@@ -26,7 +26,8 @@ enum class QuickSetupTileId(
     TLS_PADDING("tls_padding", "quick_toggle_tls_padding"),
     ECH("ech", "quick_toggle_ech"),
     TUNNEL_MODE("tunnel_mode", "quick_toggle_tunnel_mode", accentTertiary = true),
-    DISCREET_NOTIF("discreet_notif", "quick_toggle_discreet_notif");
+    DISCREET_NOTIF("discreet_notif", "quick_toggle_discreet_notif"),
+    VPN_TOGGLE("vpn_toggle", "quick_toggle_vpn", accentTertiary = true);
 
     companion object {
         fun fromId(raw: String): QuickSetupTileId? =

@@ -89,6 +89,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -170,6 +173,7 @@ class HasuapViewModel(
     private val _activePingState = MutableStateFlow(ActivePingState())
     val activePingState: StateFlow<ActivePingState> = _activePingState.asStateFlow()
     private var activePingJob: Job? = null
+    private val activePingGeneration = AtomicLong(0L)
 
     private val _serviceCheckState = MutableStateFlow(ServiceCheckUiState())
     val serviceCheckState: StateFlow<ServiceCheckUiState> = _serviceCheckState.asStateFlow()
@@ -365,6 +369,7 @@ class HasuapViewModel(
                         }
                     }
                     ConnectionState.CONNECTING, ConnectionState.TESTING -> {
+                        activePingGeneration.incrementAndGet()
                         activePingJob?.cancel()
                         val cur = _activePingState.value
                         if (cur.isTesting) {
@@ -372,6 +377,7 @@ class HasuapViewModel(
                         }
                     }
                     ConnectionState.DISCONNECTED, ConnectionState.ERROR -> {
+                        activePingGeneration.incrementAndGet()
                         activePingJob?.cancel()
                         val cur = _activePingState.value
                         if (cur.isTesting) {
@@ -707,7 +713,10 @@ class HasuapViewModel(
             )
             repository.saveTunnelSettings(updated)
             LiveLogBuffer.i("Proxy", "Selection mode -> ${mode.key}")
-            if (connectionState.value == ConnectionState.CONNECTED && profiles.value.isNotEmpty()) {
+            val curState = connectionState.value
+            if ((curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING) &&
+                profiles.value.isNotEmpty()
+            ) {
                 launchTunnelAfterPermission(
                     overrideSettings = updated,
                     skipAutoProbe = true
@@ -759,6 +768,7 @@ class HasuapViewModel(
         val targetProfile = activeProfile.value
         if (!isPureWarp && targetProfile == null) return
 
+        val gen = activePingGeneration.incrementAndGet()
         val targetKey = if (isPureWarp) "warp:${cfg.warpConfig.endpoint}" else targetProfile?.id.orEmpty()
         val targetLabel = if (isPureWarp) "WARP (${cfg.warpConfig.endpoint})" else targetProfile?.name.orEmpty()
 
@@ -775,41 +785,54 @@ class HasuapViewModel(
 
         try {
             // Always measure server latency directly over the physical network (never through proxy/tunnel)
-            val ms = if (isPureWarp) {
-                val host = LatencyProber.extractHostFromEndpoint(cfg.warpConfig.endpoint)
-                if (host.isNotBlank()) {
-                    LatencyProber.measureTcpEndpoint(host, 443, 2500)
+            val ms = withTimeoutOrNull(6_500L) {
+                if (isPureWarp) {
+                    val host = LatencyProber.extractHostFromEndpoint(cfg.warpConfig.endpoint)
+                    if (host.isNotBlank()) {
+                        LatencyProber.measureTcpEndpoint(host, 443, 2500)
+                    } else {
+                        LatencyProber.PING_TIMEOUT
+                    }
+                } else if (targetProfile != null) {
+                    LatencyProber.measureProfile(targetProfile)
                 } else {
                     LatencyProber.PING_TIMEOUT
                 }
-            } else if (targetProfile != null) {
-                LatencyProber.measureProfile(targetProfile)
-            } else {
-                LatencyProber.PING_TIMEOUT
-            }
+            } ?: LatencyProber.PING_TIMEOUT
 
+            if (gen == activePingGeneration.get()) {
+                _activePingState.value = ActivePingState(
+                    pingMs = ms,
+                    isTesting = false,
+                    viaTunnel = false,
+                    targetKey = targetKey
+                )
+            }
             if (!isPureWarp && targetProfile != null && targetProfile.id.isNotBlank()) {
-                repository.updateProfilePing(targetProfile.id, ms)
+                _pingingIds.value = _pingingIds.value - targetProfile.id
+                withTimeoutOrNull(4_000L) {
+                    repository.updateProfilePing(targetProfile.id, ms)
+                }
             }
-
-            _activePingState.value = ActivePingState(
-                pingMs = ms,
-                isTesting = false,
-                viaTunnel = false,
-                targetKey = targetKey
-            )
 
             val resultLabel = if (ms > 0) "${ms}ms" else "timeout"
             LiveLogBuffer.i("UrlTest", "Active [$targetLabel]: $resultLabel (direct TCP/TLS)")
-            if (userInitiated && ms <= 0) {
+            if (userInitiated && ms <= 0 && gen == activePingGeneration.get()) {
                 emitMessage(currentStrings().msgActivePingTimeout)
             }
         } catch (ce: CancellationException) {
-            _activePingState.value = _activePingState.value.copy(isTesting = false)
+            if (gen == activePingGeneration.get()) {
+                _activePingState.value = _activePingState.value.copy(isTesting = false)
+            }
             throw ce
         } finally {
             if (!isPureWarp && targetProfile != null && targetProfile.id.isNotBlank()) {
-                _pingingIds.value = _pingingIds.value - targetProfile.id
+                if (gen == activePingGeneration.get()) {
+                    _pingingIds.value = _pingingIds.value - targetProfile.id
+                }
+            }
+            if (gen == activePingGeneration.get() && _activePingState.value.isTesting) {
+                _activePingState.value = _activePingState.value.copy(isTesting = false)
             }
         }
     }
@@ -819,8 +842,10 @@ class HasuapViewModel(
         safeLaunch {
             _pingingIds.value = _pingingIds.value + profile.id
             try {
-                val ms = LatencyProber.measureProfile(profile)
-                repository.updateProfilePing(profile.id, ms)
+                val ms = withTimeoutOrNull(6_500L) {
+                    LatencyProber.measureProfile(profile)
+                } ?: LatencyProber.PING_TIMEOUT
+                _pingingIds.value = _pingingIds.value - profile.id
                 if (activeProfile.value?.id == profile.id) {
                     _activePingState.value = ActivePingState(
                         pingMs = ms,
@@ -828,6 +853,9 @@ class HasuapViewModel(
                         viaTunnel = false,
                         targetKey = profile.id
                     )
+                }
+                withTimeoutOrNull(4_000L) {
+                    repository.updateProfilePing(profile.id, ms)
                 }
                 LiveLogBuffer.d("UrlTest", "${profile.name}: ${if (ms > 0) "${ms}ms" else "timeout"} (direct)")
             } finally {
@@ -841,10 +869,30 @@ class HasuapViewModel(
         if (list.isEmpty() || _isPingingAll.value) return
         safeLaunch {
             _isPingingAll.value = true
+            val activeId = activeProfile.value?.id
+            val isPureWarp = settings.value.warpConfig.enabled &&
+                settings.value.warpConfig.modeEnum == WarpMode.DIRECT
+            val collected = ConcurrentHashMap<String, Int>()
             try {
-                val results = LatencyProber.measureAll(list)
-                repository.updateProfilePingsBatch(results)
-                activeProfile.value?.id?.let { activeId ->
+                val measured = withTimeoutOrNull(45_000L) {
+                    LatencyProber.measureAll(list) { id, pingMs ->
+                        if (id.isNotBlank()) {
+                            collected[id] = pingMs
+                        }
+                        if (!isPureWarp && id == activeId) {
+                            _activePingState.value = ActivePingState(
+                                pingMs = pingMs,
+                                isTesting = false,
+                                viaTunnel = false,
+                                targetKey = id
+                            )
+                            _pingingIds.value = _pingingIds.value - id
+                        }
+                    }
+                }
+                val results = measured ?: collected.toMap()
+                _isPingingAll.value = false
+                if (!isPureWarp && activeId != null) {
                     results[activeId]?.let { activeMs ->
                         _activePingState.value = ActivePingState(
                             pingMs = activeMs,
@@ -854,9 +902,14 @@ class HasuapViewModel(
                         )
                     }
                 }
+                if (results.isNotEmpty()) {
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfilePingsBatch(results)
+                    }
+                }
                 val reachable = results.values.count { it > 0 }
                 val curSettings = settings.value
-                if (curSettings.selectionModeEnum != SelectionMode.MANUAL) {
+                if (curSettings.selectionModeEnum != SelectionMode.MANUAL && results.isNotEmpty()) {
                     val updated = list.map { it.copy(lastPingMs = results[it.id] ?: it.lastPingMs) }
                     LatencyProber.selectBestNode(
                         profiles = updated,
@@ -1361,8 +1414,64 @@ class HasuapViewModel(
     }
 
     fun toggleFavorite(profile: VpnProfile) {
+        if (profile.id.isBlank()) return
+        val nextFav = !profile.favorite
         safeLaunch {
-            repository.toggleFavorite(profile.id, !profile.favorite)
+            repository.toggleFavorite(profile.id, nextFav)
+            _servicePickerState.update { state ->
+                if (state.results.isEmpty()) state
+                else state.copy(
+                    results = ServiceServerMatcher.sortResults(
+                        state.results.map { row ->
+                            if (row.profile.id == profile.id) {
+                                row.copy(
+                                    profile = row.profile.copy(
+                                        favorite = nextFav,
+                                        lowPriority = if (nextFav) false else row.profile.lowPriority
+                                    )
+                                )
+                            } else row
+                        }
+                    )
+                )
+            }
+            val msg = if (nextFav) {
+                String.format(currentStrings().msgServerFavorited, profile.name)
+            } else {
+                String.format(currentStrings().msgServerUnfavorited, profile.name)
+            }
+            emitMessage(msg)
+        }
+    }
+
+    fun toggleLowPriority(profile: VpnProfile) {
+        if (profile.id.isBlank()) return
+        val nextLow = !profile.lowPriority
+        safeLaunch {
+            repository.setLowPriority(profile.id, nextLow)
+            _servicePickerState.update { state ->
+                if (state.results.isEmpty()) state
+                else state.copy(
+                    results = ServiceServerMatcher.sortResults(
+                        state.results.map { row ->
+                            if (row.profile.id == profile.id) {
+                                row.copy(
+                                    profile = row.profile.copy(
+                                        lowPriority = nextLow,
+                                        favorite = if (nextLow) false else row.profile.favorite
+                                    )
+                                )
+                            } else row
+                        }
+                    )
+                )
+            }
+            val msg = if (nextLow) {
+                String.format(currentStrings().msgServerPriorityLowered, profile.name)
+            } else {
+                String.format(currentStrings().msgServerPriorityRestored, profile.name)
+            }
+            emitMessage(msg)
         }
     }
 
@@ -1500,18 +1609,11 @@ class HasuapViewModel(
     fun updateAutoSelectSettings(transform: (TunnelSettings) -> TunnelSettings) {
         safeLaunch {
             val current = settings.value
-            val wasPureWarp = current.warpConfig.enabled && current.warpConfig.modeEnum == WarpMode.DIRECT
             val transformed = transform(current)
-            val next = if (wasPureWarp && transformed.selectionMode != current.selectionMode) {
-                transformed.copy(
-                    warpConfig = transformed.warpConfig.copy(
-                        enabled = false,
-                        mode = WarpMode.PROXY_TO_WARP.key
-                    )
-                )
-            } else {
-                transformed
-            }
+            val next = transformed.copy(
+                selectionMode = current.selectionMode,
+                warpConfig = current.warpConfig
+            )
             repository.saveTunnelSettings(next)
                 .onSuccess {
                     if (next.selectionModeEnum != SelectionMode.MANUAL && profiles.value.isNotEmpty()) {
@@ -2236,6 +2338,9 @@ class HasuapViewModel(
                     transform = { it.copy(discreetNotification = !it.discreetNotification) },
                     onRequestVpnPermission = onRequestVpnPermission
                 )
+            }
+            QuickSetupTileId.VPN_TOGGLE -> {
+                requestToggleConnection(onRequestVpnPermission)
             }
         }
     }

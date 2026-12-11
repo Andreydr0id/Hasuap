@@ -105,7 +105,13 @@ object ServiceServerMatcher {
     ): List<VpnProfile> = profiles.sortedWith(
         compareBy<VpnProfile>(
             { if (it.id == activeProfileId) 0 else 1 },
-            { if (it.favorite) 0 else 1 },
+            {
+                when {
+                    it.favorite -> 0
+                    it.lowPriority -> 2
+                    else -> 1
+                }
+            },
             {
                 when {
                     it.lastPingMs in 1..60000 -> it.lastPingMs
@@ -121,6 +127,7 @@ object ServiceServerMatcher {
         results.sortedWith(
             compareBy<ServerServiceMatchResult>(
                 { statusRank(it.status) },
+                { if (it.profile.lowPriority) 1 else 0 },
                 {
                     when (it.status) {
                         ServerMatchStatus.AVAILABLE,

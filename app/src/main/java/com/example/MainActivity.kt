@@ -92,6 +92,7 @@ import com.example.i18n.LocalStrings
 import com.example.i18n.stringsFor
 import com.example.model.ConnectionState
 import com.example.model.IncyPreset
+import com.example.model.UiState
 import com.example.ui.DashboardScreen
 import com.example.ui.ProxiesScreen
 import com.example.ui.QrScannerDialog
@@ -103,6 +104,7 @@ import com.example.ui.TileEditorTab
 import com.example.ui.TuningScreen
 import com.example.ui.theme.HasuapTheme
 import com.example.viewmodel.HasuapViewModel
+import com.example.vpn.HasuapQuickSettingsTileService
 import com.example.vpn.HasuapVpnService
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -118,12 +120,13 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
 
     private val pendingDeepLink = MutableStateFlow<String?>(null)
+    private val pendingTileConnect = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashRecorder(applicationContext)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        captureDeepLink(intent)
+        captureIncomingIntent(intent)
 
         // Ensure FirebaseApp is initialized even if provider init was skipped on an emulator
         val firebaseInitError = runCatching {
@@ -142,6 +145,7 @@ class MainActivity : ComponentActivity() {
             val prefsRepo = remember { PreferencesRepository(applicationContext) }
             val localPrefs by prefsRepo.prefs.collectAsStateWithLifecycle(initialValue = LocalAppPrefs())
             val deepLink by pendingDeepLink.collectAsStateWithLifecycle()
+            val tileConnectPending by pendingTileConnect.collectAsStateWithLifecycle()
             val scope = rememberCoroutineScope()
             var crashReport by remember { mutableStateOf(previousCrash) }
 
@@ -197,7 +201,9 @@ class MainActivity : ComponentActivity() {
                         HasuapRoot(
                             prefsRepo = prefsRepo,
                             pendingDeepLink = deepLink,
-                            onConsumeDeepLink = { pendingDeepLink.value = null }
+                            onConsumeDeepLink = { pendingDeepLink.value = null },
+                            pendingTileConnect = tileConnectPending,
+                            onConsumeTileConnect = { pendingTileConnect.value = false }
                         )
                     }
                 }
@@ -243,14 +249,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        captureDeepLink(intent)
+        captureIncomingIntent(intent)
     }
 
-    private fun captureDeepLink(intent: Intent?) {
+    private fun captureIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_VIEW) {
             intent.dataString?.takeIf { it.isNotBlank() }?.let { raw ->
                 pendingDeepLink.value = raw
             }
+        }
+        if (intent?.getBooleanExtra(HasuapQuickSettingsTileService.EXTRA_CONNECT_FROM_TILE, false) == true) {
+            pendingTileConnect.value = true
+            intent.removeExtra(HasuapQuickSettingsTileService.EXTRA_CONNECT_FROM_TILE)
         }
     }
 }
@@ -266,7 +276,9 @@ private data class NavTab(
 private fun HasuapRoot(
     prefsRepo: PreferencesRepository,
     pendingDeepLink: String?,
-    onConsumeDeepLink: () -> Unit
+    onConsumeDeepLink: () -> Unit,
+    pendingTileConnect: Boolean,
+    onConsumeTileConnect: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -294,6 +306,8 @@ private fun HasuapRoot(
             prefsRepo = prefsRepo,
             pendingDeepLink = pendingDeepLink,
             onConsumeDeepLink = onConsumeDeepLink,
+            pendingTileConnect = pendingTileConnect,
+            onConsumeTileConnect = onConsumeTileConnect,
             onAuthSuccess = {
                 currentUser = firebaseAuth?.currentUser
             },
@@ -314,6 +328,8 @@ private fun HasuapApp(
     prefsRepo: PreferencesRepository,
     pendingDeepLink: String?,
     onConsumeDeepLink: () -> Unit,
+    pendingTileConnect: Boolean,
+    onConsumeTileConnect: () -> Unit,
     onAuthSuccess: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -433,6 +449,17 @@ private fun HasuapApp(
         } else {
             vm.requestToggleConnection { intent ->
                 launchSafely { vpnPermissionLauncher.launch(intent) }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingTileConnect, profilesState) {
+        if (pendingTileConnect && profilesState !is UiState.Loading) {
+            onConsumeTileConnect()
+            if (connectionState == ConnectionState.DISCONNECTED ||
+                connectionState == ConnectionState.ERROR
+            ) {
+                triggerConnect()
             }
         }
     }
@@ -621,6 +648,8 @@ private fun HasuapApp(
                         onSelectMode = vm::setSelectionMode,
                         onSelectPureWarp = vm::selectPureWarp,
                         onSelectProfile = vm::selectProfile,
+                        onToggleFavorite = vm::toggleFavorite,
+                        onToggleLowPriority = vm::toggleLowPriority,
                         onPingActiveServer = vm::pingActiveServer,
                         onPingSingle = vm::pingSingle,
                         onPingAll = vm::pingAllProfiles,
@@ -669,6 +698,7 @@ private fun HasuapApp(
                         onPingSingle = vm::pingSingle,
                         onOpenServicePicker = { vm.openServicePicker() },
                         onToggleFavorite = vm::toggleFavorite,
+                        onToggleLowPriority = vm::toggleLowPriority,
                         onSaveProfile = vm::saveProfile,
                         onDeleteProfile = vm::deleteProfile,
                         onImportRawText = vm::importRawText,
@@ -884,7 +914,9 @@ private fun HasuapApp(
             vm.applyMatchedServer(profile) { intent ->
                 launchSafely { vpnPermissionLauncher.launch(intent) }
             }
-        }
+        },
+        onToggleFavorite = vm::toggleFavorite,
+        onToggleLowPriority = vm::toggleLowPriority
     )
 
     TileEditorSheet(
@@ -910,6 +942,22 @@ private fun HasuapApp(
         onSaveCustomRuleTile = vm::saveCustomQuickRuleTile,
         onDeleteCustomQuickTile = vm::deleteCustomQuickTile,
         onSaveCustomServiceTile = vm::saveCustomServiceTile,
-        onDeleteCustomServiceTile = vm::deleteCustomServiceTile
+        onDeleteCustomServiceTile = vm::deleteCustomServiceTile,
+        connectionState = connectionState,
+        onRequestAddSystemTile = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                HasuapQuickSettingsTileService.requestAddSystemTile(context) { outcome ->
+                    val msg = when (outcome) {
+                        HasuapQuickSettingsTileService.TileAddOutcome.ADDED -> strings.qsSystemTileAdded
+                        HasuapQuickSettingsTileService.TileAddOutcome.ALREADY_ADDED -> strings.qsSystemTileAlreadyAdded
+                        HasuapQuickSettingsTileService.TileAddOutcome.DECLINED -> strings.qsSystemTileDeclined
+                        HasuapQuickSettingsTileService.TileAddOutcome.UNAVAILABLE -> strings.qsSystemTileDescLegacy
+                    }
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            } else {
+                scope.launch { snackbarHostState.showSnackbar(strings.qsSystemTileDescLegacy) }
+            }
+        }
     )
 }

@@ -77,6 +77,21 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="VPN tunnel management via Android VpnService and sing-box engine" />
         </service>
+
+        <!-- Android Quick Settings Tile ("Быстрые настройки") for VPN toggle -->
+        <service
+            android:name=".vpn.HasuapQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_vpn_notification"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
     </application>
 
 </manifest>

@@ -187,6 +187,15 @@ interface AppStrings {
     val searchNodes: String
     val filterAll: String
     val filterFavorites: String
+    val serverPriorityAddFav: String
+    val serverPriorityRemoveFav: String
+    val serverPriorityLower: String
+    val serverPriorityRestore: String
+    val serverPriorityLowBadge: String
+    val msgServerFavorited: String
+    val msgServerUnfavorited: String
+    val msgServerPriorityLowered: String
+    val msgServerPriorityRestored: String
     val sortPing: String
     val sortName: String
     val sortRecent: String
@@ -584,8 +593,9 @@ interface AppStrings {
     val msgRootBgReset: String
     val msgRootOomApplied: String
     val msgPortSaved: String
-    // Auto-selection strategy & rules settings
+    // Auto-selection rules settings
     val autoSelectSettingsTitle: String
+    val autoSelectRulesSummary: String
     val autoSelectSubtitleSummaryUrlTest: String
     val autoSelectSubtitleSummaryFallback: String
     val autoSelectSubtitleSummaryManual: String
@@ -628,6 +638,15 @@ interface AppStrings {
     val updateCheckFailed: String
     val updateLaterButton: String
     val updateLatestTagOnlyNote: String
+    // Quick Settings VPN tile
+    val toggleVpnConnection: String
+    val qsSystemTileTitle: String
+    val qsSystemTileDescApi33: String
+    val qsSystemTileDescLegacy: String
+    val qsSystemTileAddAction: String
+    val qsSystemTileAdded: String
+    val qsSystemTileAlreadyAdded: String
+    val qsSystemTileDeclined: String
 }
 
 object RussianStrings : AppStrings {
@@ -792,6 +811,15 @@ object RussianStrings : AppStrings {
     override val searchNodes = "Поиск по имени, хосту, SNI…"
     override val filterAll = "Все"
     override val filterFavorites = "Избранное"
+    override val serverPriorityAddFav = "В избранное"
+    override val serverPriorityRemoveFav = "Убрать из избранного"
+    override val serverPriorityLower = "Понизить приоритет"
+    override val serverPriorityRestore = "Обычный приоритет"
+    override val serverPriorityLowBadge = "Низкий"
+    override val msgServerFavorited = "%s добавлен в избранное"
+    override val msgServerUnfavorited = "%s убран из избранного"
+    override val msgServerPriorityLowered = "Приоритет %s понижен"
+    override val msgServerPriorityRestored = "Приоритет %s восстановлен"
     override val sortPing = "По пингу"
     override val sortName = "По имени"
     override val sortRecent = "Сначала новые"
@@ -1176,7 +1204,8 @@ object RussianStrings : AppStrings {
     override val msgRootBgReset = "Фоновые права AppOps сброшены"
     override val msgRootOomApplied = "Применён приоритет памяти oom_score_adj = -900"
     override val msgPortSaved = "Порт прокси сохранён: %d"
-    override val autoSelectSettingsTitle = "Стратегия и автовыбор"
+    override val autoSelectSettingsTitle = "Правила автовыбора"
+    override val autoSelectRulesSummary = "порог %d мс • резерв %d мс • %dс"
     override val autoSelectSubtitleSummaryUrlTest = "Самый быстрый • порог %d мс • %dс"
     override val autoSelectSubtitleSummaryFallback = "Резервирование • порог %d мс • %dс"
     override val autoSelectSubtitleSummaryManual = "Вручную • автопереключение отключено"
@@ -1207,7 +1236,7 @@ object RussianStrings : AppStrings {
     override val autoSelectExcludeInfoPreset = "+ Служебные (info, expire, трафик)"
     override val autoSelectSaveApply = "Сохранить и применить"
     override val autoSelectResetDefaults = "Сбросить правила"
-    override val autoSelectRulesApplied = "Стратегия и правила автовыбора применены"
+    override val autoSelectRulesApplied = "Правила автовыбора применены"
     override val aboutGithubButton = "GitHub • Andreydr0id/Hasuap"
     override val updateCheckButton = "Проверить обновления"
     override val updateChecking = "Проверяем последний релиз…"
@@ -1218,6 +1247,14 @@ object RussianStrings : AppStrings {
     override val updateCheckFailed = "Не удалось проверить обновления"
     override val updateLaterButton = "Позже"
     override val updateLatestTagOnlyNote = "Проверяется только последний стабильный тег релизов GitHub."
+    override val toggleVpnConnection = "Подключение VPN"
+    override val qsSystemTileTitle = "Плитка в быстрых настройках"
+    override val qsSystemTileDescApi33 = "Добавить переключатель VPN в системную шторку Android"
+    override val qsSystemTileDescLegacy = "Откройте редактирование шторки Android и перетащите плитку Hasuap VPN"
+    override val qsSystemTileAddAction = "Добавить в шторку Android"
+    override val qsSystemTileAdded = "Плитка VPN добавлена в быстрые настройки"
+    override val qsSystemTileAlreadyAdded = "Плитка VPN уже есть в быстрых настройках"
+    override val qsSystemTileDeclined = "Добавление плитки отменено"
 }
 
 object EnglishStrings : AppStrings {
@@ -1382,6 +1419,15 @@ object EnglishStrings : AppStrings {
     override val searchNodes = "Search name, host, SNI…"
     override val filterAll = "All"
     override val filterFavorites = "Favorites"
+    override val serverPriorityAddFav = "Add to favorites"
+    override val serverPriorityRemoveFav = "Remove from favorites"
+    override val serverPriorityLower = "Lower priority"
+    override val serverPriorityRestore = "Restore priority"
+    override val serverPriorityLowBadge = "Low"
+    override val msgServerFavorited = "Added %s to favorites"
+    override val msgServerUnfavorited = "Removed %s from favorites"
+    override val msgServerPriorityLowered = "Lowered priority for %s"
+    override val msgServerPriorityRestored = "Restored priority for %s"
     override val sortPing = "Latency"
     override val sortName = "Name"
     override val sortRecent = "Newest"
@@ -1766,7 +1812,8 @@ object EnglishStrings : AppStrings {
     override val msgRootBgReset = "Background AppOps restored to default"
     override val msgRootOomApplied = "Applied oom_score_adj = -900"
     override val msgPortSaved = "Proxy port saved: %d"
-    override val autoSelectSettingsTitle = "Strategy & Auto-Select"
+    override val autoSelectSettingsTitle = "Auto-Select Rules"
+    override val autoSelectRulesSummary = "tolerance %d ms • fallback %d ms • %ds"
     override val autoSelectSubtitleSummaryUrlTest = "Fastest • tolerance %d ms • %ds"
     override val autoSelectSubtitleSummaryFallback = "Fallback • tolerance %d ms • %ds"
     override val autoSelectSubtitleSummaryManual = "Manual • automatic switching disabled"
@@ -1797,7 +1844,7 @@ object EnglishStrings : AppStrings {
     override val autoSelectExcludeInfoPreset = "+ Info nodes (info, expire, traffic)"
     override val autoSelectSaveApply = "Save & Apply"
     override val autoSelectResetDefaults = "Reset Rules"
-    override val autoSelectRulesApplied = "Auto-selection strategy and rules applied"
+    override val autoSelectRulesApplied = "Auto-selection rules applied"
     override val aboutGithubButton = "GitHub • Andreydr0id/Hasuap"
     override val updateCheckButton = "Check for updates"
     override val updateChecking = "Checking latest release…"
@@ -1808,6 +1855,14 @@ object EnglishStrings : AppStrings {
     override val updateCheckFailed = "Failed to check for updates"
     override val updateLaterButton = "Later"
     override val updateLatestTagOnlyNote = "Checks only the latest stable GitHub release tag."
+    override val toggleVpnConnection = "VPN Connection"
+    override val qsSystemTileTitle = "Quick Settings tile"
+    override val qsSystemTileDescApi33 = "Add one-tap VPN toggle to Android Quick Settings shade"
+    override val qsSystemTileDescLegacy = "Open your Android Quick Settings editor and drag the Hasuap VPN tile"
+    override val qsSystemTileAddAction = "Add to Quick Settings"
+    override val qsSystemTileAdded = "VPN tile added to Quick Settings"
+    override val qsSystemTileAlreadyAdded = "VPN tile is already in Quick Settings"
+    override val qsSystemTileDeclined = "Adding Quick Settings tile was cancelled"
 }
 
 fun stringsFor(language: AppLanguage): AppStrings =

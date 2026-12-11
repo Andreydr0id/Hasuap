@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ColorLens
+import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
@@ -94,11 +95,11 @@ import com.example.model.CoreEngineStatus
 import com.example.model.InstalledAppInfo
 import com.example.model.LogEntry
 import com.example.model.RoutingRule
-import com.example.model.SelectionMode
 import com.example.model.SplitTunnelMode
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.ui.theme.ThemeMode
+import com.example.vpn.HasuapQuickSettingsTileService
 import com.example.vpn.RootProbeStatus
 import com.google.firebase.auth.FirebaseUser
 
@@ -333,6 +334,7 @@ fun SettingsScreen(
                 hasLocalDataToMigrate = hasLocalDataToMigrate,
                 updateState = updateState,
                 onCheckForUpdates = onCheckForUpdates,
+                onNotify = onNotify,
                 onOpenSection = { section = it },
                 onToggleHwid = { enabled -> onUpdateHwid { it.copy(enabled = enabled) } },
                 onLanguageChange = onLanguageChange,
@@ -356,6 +358,7 @@ private fun MainSettingsHub(
     hasLocalDataToMigrate: Boolean,
     updateState: AppUpdateState,
     onCheckForUpdates: () -> Unit,
+    onNotify: (String) -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
     onToggleHwid: (Boolean) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
@@ -916,19 +919,12 @@ private fun MainSettingsHub(
                     if (localPrefs.stealth.holdWakeLock) append(" • WakeLock")
                     if (localPrefs.stealth.rootOomProtect || localPrefs.stealth.rootGlobalProxy) append(" • Root")
                 }
-                val autoSelectSummary = when (settings.selectionModeEnum) {
-                    SelectionMode.URLTEST -> String.format(
-                        strings.autoSelectSubtitleSummaryUrlTest,
-                        settings.urlTestToleranceMs,
-                        settings.urlTestIntervalSec
-                    )
-                    SelectionMode.FALLBACK -> String.format(
-                        strings.autoSelectSubtitleSummaryFallback,
-                        settings.autoSelectConfig.fallbackToleranceMs,
-                        settings.urlTestIntervalSec
-                    )
-                    SelectionMode.MANUAL -> strings.autoSelectSubtitleSummaryManual
-                }
+                val autoSelectSummary = String.format(
+                    strings.autoSelectRulesSummary,
+                    settings.urlTestToleranceMs,
+                    settings.autoSelectConfig.fallbackToleranceMs,
+                    settings.urlTestIntervalSec
+                )
                 SettingsGroupBlock(label = strings.settingsGroupNetwork) {
                     SettingsGroupRow(
                         icon = Icons.Outlined.Speed,
@@ -978,6 +974,35 @@ private fun MainSettingsHub(
                             )
                         },
                         modifier = Modifier.testTag("settings_system_vpn_row")
+                    )
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.DashboardCustomize,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        title = strings.qsSystemTileTitle,
+                        subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                            strings.qsSystemTileDescApi33
+                        else strings.qsSystemTileDescLegacy,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                HasuapQuickSettingsTileService.requestAddSystemTile(context) { outcome ->
+                                    when (outcome) {
+                                        HasuapQuickSettingsTileService.TileAddOutcome.ADDED ->
+                                            onNotify(strings.qsSystemTileAdded)
+                                        HasuapQuickSettingsTileService.TileAddOutcome.ALREADY_ADDED ->
+                                            onNotify(strings.qsSystemTileAlreadyAdded)
+                                        HasuapQuickSettingsTileService.TileAddOutcome.DECLINED ->
+                                            onNotify(strings.qsSystemTileDeclined)
+                                        HasuapQuickSettingsTileService.TileAddOutcome.UNAVAILABLE ->
+                                            onNotify(strings.qsSystemTileDescLegacy)
+                                    }
+                                }
+                            } else {
+                                onNotify(strings.qsSystemTileDescLegacy)
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_quick_settings_tile_row")
                     )
                 }
             }

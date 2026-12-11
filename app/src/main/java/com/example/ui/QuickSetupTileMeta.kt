@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Security
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.data.CoreEnginePreference
 import com.example.data.TunnelMode
 import com.example.i18n.AppStrings
+import com.example.model.ConnectionState
 import com.example.model.CustomQuickActionType
 import com.example.model.CustomQuickTile
 import com.example.model.CustomTileIcon
@@ -76,7 +78,8 @@ internal fun resolveQuickTilePresentation(
     settings: TunnelSettings,
     tunnelMode: TunnelMode,
     discreetNotification: Boolean,
-    strings: AppStrings
+    strings: AppStrings,
+    connectionState: ConnectionState = ConnectionState.DISCONNECTED
 ): QuickTilePresentation = when (tileId) {
     QuickSetupTileId.TLS_FRAGMENT -> QuickTilePresentation(
         id = tileId.id,
@@ -220,6 +223,27 @@ internal fun resolveQuickTilePresentation(
         stateLabel = if (discreetNotification) strings.tilesStateOn else strings.tilesStateOff,
         accentTertiary = tileId.accentTertiary
     )
+    QuickSetupTileId.VPN_TOGGLE -> {
+        val isOn = connectionState == ConnectionState.CONNECTED ||
+            connectionState == ConnectionState.CONNECTING ||
+            connectionState == ConnectionState.TESTING
+        val labelState = when (connectionState) {
+            ConnectionState.CONNECTED -> strings.statusConnected
+            ConnectionState.CONNECTING -> strings.statusConnecting
+            ConnectionState.TESTING -> strings.statusTesting
+            ConnectionState.ERROR -> strings.statusError
+            ConnectionState.DISCONNECTED -> strings.tilesStateOff
+        }
+        QuickTilePresentation(
+            id = tileId.id,
+            testTag = tileId.testTag,
+            icon = Icons.Rounded.PowerSettingsNew,
+            label = strings.toggleVpnConnection,
+            isActive = isOn,
+            stateLabel = labelState,
+            accentTertiary = tileId.accentTertiary
+        )
+    }
 }
 
 internal fun resolveCustomQuickTilePresentation(
@@ -289,11 +313,19 @@ internal fun resolveQuickTilePresentationById(
     activeProfile: VpnProfile?,
     profiles: List<VpnProfile>,
     routingRules: List<RoutingRule>,
-    strings: AppStrings
+    strings: AppStrings,
+    connectionState: ConnectionState = ConnectionState.DISCONNECTED
 ): QuickTilePresentation? {
     val builtIn = QuickSetupTileId.fromId(tileId)
     if (builtIn != null) {
-        return resolveQuickTilePresentation(builtIn, settings, tunnelMode, discreetNotification, strings)
+        return resolveQuickTilePresentation(
+            tileId = builtIn,
+            settings = settings,
+            tunnelMode = tunnelMode,
+            discreetNotification = discreetNotification,
+            strings = strings,
+            connectionState = connectionState
+        )
     }
     val custom = customQuickTiles.firstOrNull { it.id == tileId } ?: return null
     return resolveCustomQuickTilePresentation(

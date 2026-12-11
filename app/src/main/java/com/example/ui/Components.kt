@@ -19,10 +19,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,12 +40,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.i18n.LocalStrings
 import com.example.model.CoreEngineStatus
+import com.example.model.VpnProfile
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoTextStyle
 import java.text.SimpleDateFormat
@@ -310,4 +319,118 @@ fun JsonPreviewDialog(
             TextButton(onClick = onDismiss) { Text(strings.close) }
         }
     )
+}
+
+@Composable
+fun ServerPriorityIndicators(
+    profile: VpnProfile,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalStrings.current
+    if (!profile.favorite && !profile.lowPriority) return
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (profile.favorite) {
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = strings.filterFavorites,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        if (profile.lowPriority) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = strings.serverPriorityLower,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = strings.serverPriorityLowBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ServerPriorityMenuItems(
+    profile: VpnProfile,
+    onToggleFavorite: () -> Unit,
+    onToggleLowPriority: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalStrings.current
+    DropdownMenuItem(
+        leadingIcon = {
+            Icon(
+                imageVector = if (profile.favorite) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                contentDescription = null,
+                tint = if (profile.favorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        text = {
+            Text(if (profile.favorite) strings.serverPriorityRemoveFav else strings.serverPriorityAddFav)
+        },
+        onClick = {
+            onDismiss()
+            onToggleFavorite()
+        },
+        modifier = Modifier.testTag("server_menu_favorite_${profile.id}")
+    )
+    DropdownMenuItem(
+        leadingIcon = {
+            Icon(
+                imageVector = if (profile.lowPriority) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                contentDescription = null,
+                tint = if (profile.lowPriority) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        text = {
+            Text(if (profile.lowPriority) strings.serverPriorityRestore else strings.serverPriorityLower)
+        },
+        onClick = {
+            onDismiss()
+            onToggleLowPriority()
+        },
+        modifier = Modifier.testTag("server_menu_low_priority_${profile.id}")
+    )
+}
+
+@Composable
+fun ServerPriorityDropdownMenu(
+    expanded: Boolean,
+    profile: VpnProfile,
+    onDismissRequest: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onToggleLowPriority: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest
+    ) {
+        ServerPriorityMenuItems(
+            profile = profile,
+            onToggleFavorite = onToggleFavorite,
+            onToggleLowPriority = onToggleLowPriority,
+            onDismiss = onDismissRequest
+        )
+    }
 }

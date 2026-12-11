@@ -1014,4 +1014,146 @@ class HasuapCoreTest {
         """.trimIndent()
         assertNull(AppUpdateChecker.parseLatestReleaseJson(prereleaseJson, currentVersion = "1.0.0"))
     }
+
+    @Test
+    fun quickSetupTile_containsVpnToggleAndSanitizesProperly() {
+        assertEquals(QuickSetupTileId.VPN_TOGGLE, QuickSetupTileId.fromId("vpn_toggle"))
+        val availableByDefault = TileOrderManager.availableQuickSetupTiles(null)
+        assertTrue(QuickSetupTileId.VPN_TOGGLE in availableByDefault)
+
+        val customized = TileOrderManager.sanitizeQuickSetupIds(
+            listOf(QuickSetupTileId.VPN_TOGGLE.id, QuickSetupTileId.WARP_DETOUR.id)
+        )
+        assertEquals(listOf("vpn_toggle", "warp"), customized)
+        assertFalse(QuickSetupTileId.VPN_TOGGLE in TileOrderManager.availableQuickSetupTiles(customized))
+    }
+
+    @Test
+    fun incyPresets_preserveHomeSelectionModeInsteadOfForcingUrlTest() {
+        val manual = TunnelSettings(selectionMode = SelectionMode.MANUAL.key)
+        assertEquals(SelectionMode.MANUAL.key, manual.applyPreset(IncyPreset.BALANCED).selectionMode)
+        assertEquals(SelectionMode.MANUAL.key, manual.applyPreset(IncyPreset.ANTI_DPI).selectionMode)
+        assertEquals(SelectionMode.MANUAL.key, manual.applyPreset(IncyPreset.REGIONAL).selectionMode)
+        assertEquals(SelectionMode.MANUAL.key, manual.applyPreset(IncyPreset.WARP_CHAIN).selectionMode)
+
+        val fallback = TunnelSettings(selectionMode = SelectionMode.FALLBACK.key)
+        assertEquals(SelectionMode.FALLBACK.key, fallback.applyPreset(IncyPreset.BALANCED).selectionMode)
+        assertEquals(SelectionMode.FALLBACK.key, fallback.applyPreset(IncyPreset.ANTI_DPI).selectionMode)
+        assertEquals(SelectionMode.FALLBACK.key, fallback.applyPreset(IncyPreset.REGIONAL).selectionMode)
+    }
+
+    @Test
+    fun lowPriorityServers_areDeprioritizedInAutoSelect_singBoxCompiler_andServiceMatcher() {
+        val lowFast = VpnProfile(
+            id = "p_low",
+            name = "Low Fast",
+            protocol = ProtocolType.VLESS.key,
+            address = "low.example.com",
+            port = 443,
+            uuid = "11111111-1111-1111-1111-111111111111",
+            lowPriority = true,
+            lastPingMs = 18
+        )
+        val normalSlow = VpnProfile(
+            id = "p_norm",
+            name = "Normal Node",
+            protocol = ProtocolType.VLESS.key,
+            address = "norm.example.com",
+            port = 443,
+            uuid = "22222222-2222-2222-2222-222222222222",
+            lastPingMs = 140
+        )
+        val favNode = VpnProfile(
+            id = "p_fav",
+            name = "Fav Node",
+            protocol = ProtocolType.VLESS.key,
+            address = "fav.example.com",
+            port = 443,
+            uuid = "33333333-3333-3333-3333-333333333333",
+            favorite = true,
+            lastPingMs = 95
+        )
+
+        // URLTEST prefers normal/favorite over fast lowPriority
+        assertEquals(
+            "p_fav",
+            LatencyProber.selectBestNode(listOf(lowFast, normalSlow, favNode), SelectionMode.URLTEST, null, 50)?.id
+        )
+        // Only lowPriority reachable -> falls back cleanly to lowFast
+        val downNorm = normalSlow.copy(lastPingMs = LatencyProber.PING_TIMEOUT)
+        assertEquals(
+            "p_low",
+            LatencyProber.selectBestNode(listOf(lowFast, downNorm), SelectionMode.URLTEST, null, 50)?.id
+        )
+
+        // Prioritize puts favorite first and lowPriority last
+        val prioritized = LatencyProber.prioritizeAutoCandidates(listOf(lowFast, normalSlow, favNode), AutoSelectConfig(preferFavorites = true))
+        assertEquals(listOf("p_fav", "p_norm", "p_low"), prioritized.map { it.id })
+
+        // SingBox auto urltest excludes lowPriority when normal candidates exist; fallback puts lowPriority last
+        val compiled = SingBoxConfigCompiler.compile(
+            profiles = listOf(lowFast, normalSlow, favNode),
+            selectedProfileId = "p_fav",
+            settings = TunnelSettings(selectionMode = SelectionMode.FALLBACK.key),
+            rules = emptyList()
+        )
+        val outbounds = JSONObject(compiled.json).getJSONArray("outbounds")
+        val byTag = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.associateBy { it.getString("tag") }
+        val autoList = (0 until byTag["auto"]!!.getJSONArray("outbounds").length()).map {
+            byTag["auto"]!!.getJSONArray("outbounds").getString(it)
+        }
+        assertFalse("Low Fast" in autoList)
+        assertTrue("Normal Node" in autoList)
+        assertTrue("Fav Node" in autoList)
+        val fallbackList = (0 until byTag["fallback"]!!.getJSONArray("outbounds").length()).map {
+            byTag["fallback"]!!.getJSONArray("outbounds").getString(it)
+        }
+        assertEquals("Low Fast", fallbackList.last())
+
+        // ServiceServerMatcher puts favorite ahead of normal and lowPriority last
+        val ordered = ServiceServerMatcher.orderCandidates(listOf(lowFast, normalSlow, favNode), activeProfileId = null)
+        assertEquals(listOf("p_fav", "p_norm", "p_low"), ordered.map { it.id })
+        val sortedResults = ServiceServerMatcher.sortResults(
+            listOf(
+                ServerServiceMatchResult(lowFast, ServerMatchStatus.AVAILABLE, latencyMs = 20),
+                ServerServiceMatchResult(normalSlow, ServerMatchStatus.AVAILABLE, latencyMs = 150)
+            )
+        )
+        assertEquals(listOf("p_norm", "p_low"), sortedResults.map { it.profile.id })
+    }
+
+    @Test
+    fun localVaultRepository_setLowPriorityAndFavoriteAreMutuallyExclusiveAndPersistent() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        val vaultFile = File(ctx.filesDir, "hasuap_local_vault.json")
+        vaultFile.delete()
+
+        val repo = LocalVaultRepository(ctx)
+        val id = repo.addProfile(
+            VpnProfile(
+                name = "Test Node",
+                protocol = ProtocolType.VLESS.key,
+                address = "test.example.com",
+                port = 443,
+                uuid = "11111111-1111-1111-1111-111111111111"
+            )
+        ).getOrThrow()
+
+        repo.toggleFavorite(id, true).getOrThrow()
+        var loaded = LocalVaultRepository(ctx).observeProfiles().first().first { it.id == id }
+        assertTrue(loaded.favorite)
+        assertFalse(loaded.lowPriority)
+
+        repo.setLowPriority(id, true).getOrThrow()
+        loaded = LocalVaultRepository(ctx).observeProfiles().first().first { it.id == id }
+        assertTrue(loaded.lowPriority)
+        assertFalse(loaded.favorite)
+
+        repo.toggleFavorite(id, true).getOrThrow()
+        loaded = LocalVaultRepository(ctx).observeProfiles().first().first { it.id == id }
+        assertTrue(loaded.favorite)
+        assertFalse(loaded.lowPriority)
+
+        vaultFile.delete()
+    }
 }

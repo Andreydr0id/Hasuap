@@ -138,9 +138,6 @@ object TileOrderManager {
             .toList()
     }
 
-    fun resolveQuickSetupTiles(raw: List<String>?): List<QuickSetupTileId> =
-        sanitizeQuickSetupIds(raw).mapNotNull { QuickSetupTileId.fromId(it) }
-
     fun availableQuickSetupTiles(activeRaw: List<String>?): List<QuickSetupTileId> {
         val activeSet = sanitizeQuickSetupIds(activeRaw).toSet()
         return QuickSetupTileId.entries.filter { it.id !in activeSet }

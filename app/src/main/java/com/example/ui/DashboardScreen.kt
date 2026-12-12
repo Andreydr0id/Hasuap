@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +69,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -120,12 +123,14 @@ import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoTextStyle
 import com.example.viewmodel.ActivePingState
 import com.example.viewmodel.ServiceCheckUiState
+import com.example.vpn.TunnelHealthState
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DashboardScreen(
     connectionState: ConnectionState,
+    tunnelHealthState: TunnelHealthState = TunnelHealthState.IDLE,
     coreStatus: CoreEngineStatus,
     traffic: TrafficSnapshot,
     activeProfile: VpnProfile?,
@@ -162,6 +167,7 @@ fun DashboardScreen(
     onCheckSingleService: (String) -> Unit,
     onServiceCheckPreferTunnelChange: (Boolean) -> Unit,
     onOpenServicePicker: (serviceId: String?, autoStart: Boolean) -> Unit,
+    onClearAutoSelectServiceTarget: () -> Unit = {},
     onOpenQrScanner: () -> Unit,
     onOpenProxies: () -> Unit,
     onOpenTuning: () -> Unit,
@@ -313,6 +319,7 @@ fun DashboardScreen(
             item {
                 ConnectionOrbitCard(
                     connectionState = connectionState,
+                    tunnelHealthState = tunnelHealthState,
                     coreStatus = coreStatus,
                     tunnelMode = tunnelMode,
                     proxyPort = proxyPort,
@@ -405,6 +412,94 @@ fun DashboardScreen(
                                 onSelectPureWarp()
                             }
                         )
+
+                        if (!isPureWarp && profileCount > 0) {
+                            val activeTargetService = remember(settings.autoSelectConfig, customServiceTiles) {
+                                settings.autoSelectConfig.resolveTargetService(customServiceTiles)
+                            }
+                            Surface(
+                                color = if (activeTargetService != null) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLowest
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenServicePicker(activeTargetService?.id, false)
+                                    }
+                                    .testTag("dashboard_service_auto_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            start = 12.dp,
+                                            end = if (activeTargetService != null) 4.dp else 12.dp,
+                                            top = 6.dp,
+                                            bottom = 6.dp
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TravelExplore,
+                                        contentDescription = null,
+                                        tint = if (activeTargetService != null) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (activeTargetService != null) {
+                                            "${strings.dashboardServiceAutoTitle}: ${activeTargetService.name}"
+                                        } else {
+                                            strings.dashboardServiceAutoPickChip
+                                        },
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (activeTargetService != null) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = if (activeTargetService != null) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (activeTargetService != null) {
+                                        IconButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onClearAutoSelectServiceTarget()
+                                            },
+                                            modifier = Modifier.testTag("dashboard_clear_service_auto")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = strings.dashboardServiceAutoClear,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         // Active Node selector row (expands active subscription servers inline on tap)
                         val canExpand = subscriptionNodes.isNotEmpty()
@@ -1122,6 +1217,7 @@ private fun ServerStrategyRow(
 @Composable
 private fun ConnectionOrbitCard(
     connectionState: ConnectionState,
+    tunnelHealthState: TunnelHealthState,
     coreStatus: CoreEngineStatus,
     tunnelMode: TunnelMode,
     proxyPort: Int,
@@ -1137,10 +1233,16 @@ private fun ConnectionOrbitCard(
     onNotify: (String) -> Unit
 ) {
     val strings = LocalStrings.current
+    val semantic = LocalSemanticColors.current
     val clipboard = LocalClipboardManager.current
     val isActive = connectionState == ConnectionState.CONNECTED
     val isBusy = connectionState == ConnectionState.CONNECTING || connectionState == ConnectionState.TESTING
     val isError = connectionState == ConnectionState.ERROR
+    val isDropWarning = isActive && (
+        tunnelHealthState == TunnelHealthState.DROPPED ||
+            tunnelHealthState == TunnelHealthState.RECOVERING
+        )
+    val isDropSuspect = isActive && tunnelHealthState == TunnelHealthState.SUSPECT
 
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
@@ -1149,6 +1251,8 @@ private fun ConnectionOrbitCard(
 
     val orbColor by animateColorAsState(
         targetValue = when {
+            isDropWarning -> error
+            isDropSuspect -> semantic.pingMedium
             isActive -> primary
             isBusy -> tertiary
             isError -> error
@@ -1329,6 +1433,49 @@ private fun ConnectionOrbitCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+
+            val healthBadgeLabel = if (isActive) {
+                when (tunnelHealthState) {
+                    TunnelHealthState.CHECKING -> strings.healthStatusChecking
+                    TunnelHealthState.SUSPECT -> strings.healthStatusSuspect
+                    TunnelHealthState.DROPPED -> strings.healthStatusDropped
+                    TunnelHealthState.RECOVERING -> strings.healthStatusRecovering
+                    TunnelHealthState.IDLE, TunnelHealthState.HEALTHY -> null
+                }
+            } else null
+
+            AnimatedVisibility(visible = healthBadgeLabel != null) {
+                val badgeBg = when (tunnelHealthState) {
+                    TunnelHealthState.DROPPED, TunnelHealthState.RECOVERING ->
+                        MaterialTheme.colorScheme.errorContainer
+                    TunnelHealthState.SUSPECT ->
+                        semantic.pingMedium.copy(alpha = 0.18f)
+                    else -> MaterialTheme.colorScheme.secondaryContainer
+                }
+                val badgeFg = when (tunnelHealthState) {
+                    TunnelHealthState.DROPPED, TunnelHealthState.RECOVERING ->
+                        MaterialTheme.colorScheme.onErrorContainer
+                    TunnelHealthState.SUSPECT ->
+                        semantic.pingMedium
+                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = badgeBg,
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .testTag("dashboard_health_badge")
+                ) {
+                    Text(
+                        text = healthBadgeLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = badgeFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
 
             val isPureWarpMode = settings.warpConfig.enabled &&
                 settings.warpConfig.modeEnum == WarpMode.DIRECT

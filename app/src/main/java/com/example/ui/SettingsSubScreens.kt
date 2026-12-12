@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Archive
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
@@ -70,6 +73,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -469,6 +473,7 @@ internal fun CoreNetworkSubScreen(
     coreEngine: CoreEnginePreference,
     onCoreEngineChange: (CoreEnginePreference) -> Unit,
     onUpdateSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
+    onOpenAutoSelect: (() -> Unit)? = null,
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -476,9 +481,6 @@ internal fun CoreNetworkSubScreen(
     val strings = LocalStrings.current
     val context = LocalContext.current
 
-    var urlTestEndpoint by remember(settings.urlTestEndpoint) { mutableStateOf(settings.urlTestEndpoint) }
-    var urlTestInterval by remember(settings.urlTestIntervalSec) { mutableStateOf(settings.urlTestIntervalSec.toString()) }
-    var urlTestTolerance by remember(settings.urlTestToleranceMs) { mutableStateOf(settings.urlTestToleranceMs.toString()) }
     var dnsRemote by remember(settings.dnsRemote) { mutableStateOf(settings.dnsRemote) }
     var dnsDirect by remember(settings.dnsDirect) { mutableStateOf(settings.dnsDirect) }
     var mtu by remember(settings.mtu) { mutableStateOf(settings.mtu.toString()) }
@@ -487,7 +489,7 @@ internal fun CoreNetworkSubScreen(
         TopAppBar(
             title = { Text(strings.coreNetworkTitle) },
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("core_back_button")) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
                 }
             }
@@ -549,39 +551,6 @@ internal fun CoreNetworkSubScreen(
                 }
 
                 item {
-                    SubScreenBlockCard(title = "Hiddify UrlTest") {
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = urlTestEndpoint,
-                            onValueChange = { urlTestEndpoint = it },
-                            label = { Text(strings.urlTestUrl) },
-                            singleLine = true,
-                            textStyle = MonoTextStyle,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = urlTestInterval,
-                                onValueChange = { urlTestInterval = it.filter(Char::isDigit).take(5) },
-                                label = { Text(strings.urlTestInterval) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = urlTestTolerance,
-                                onValueChange = { urlTestTolerance = it.filter(Char::isDigit).take(4) },
-                                label = { Text(strings.urlTestTolerance) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                item {
                     SubScreenBlockCard(title = "DNS") {
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
@@ -603,14 +572,26 @@ internal fun CoreNetworkSubScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(strings.dnsFakeIp, style = MaterialTheme.typography.titleSmall)
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(strings.dnsFakeIp, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = strings.coreDnsFakeIpDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Switch(
                                 checked = settings.fakeIp,
-                                onCheckedChange = { v -> onUpdateSettings { it.copy(fakeIp = v) } }
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(fakeIp = v) } },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("core_fakeip_switch")
                             )
                         }
                     }
@@ -661,14 +642,52 @@ internal fun CoreNetworkSubScreen(
                 }
 
                 item {
+                    Surface(
+                        onClick = { onOpenAutoSelect?.invoke() },
+                        enabled = onOpenAutoSelect != null,
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("core_autoselect_hint_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = strings.coreAutoSelectMovedHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (onOpenAutoSelect != null) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
                                 onUpdateSettings {
                                     it.copy(
-                                        urlTestEndpoint = urlTestEndpoint.trim().ifBlank { "https://www.gstatic.com/generate_204" },
-                                        urlTestIntervalSec = urlTestInterval.toIntOrNull()?.coerceIn(30, 86400) ?: 300,
-                                        urlTestToleranceMs = urlTestTolerance.toIntOrNull()?.coerceIn(10, 5000) ?: 50,
                                         dnsRemote = dnsRemote.trim().ifBlank { "https://1.1.1.1/dns-query" },
                                         dnsDirect = dnsDirect.trim().ifBlank { "https://dns.google/dns-query" },
                                         mtu = mtu.toIntOrNull()?.coerceIn(1200, 9000) ?: 1400
@@ -692,7 +711,9 @@ internal fun CoreNetworkSubScreen(
                                     .onFailure { onNotify(it.localizedMessage ?: "VPN settings unavailable") }
                             },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))

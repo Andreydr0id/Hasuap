@@ -53,7 +53,6 @@ import com.example.model.QuickSetupTileId
 import com.example.model.RoutingRule
 import com.example.model.RuleMatchType
 import com.example.model.SelectionMode
-import com.example.model.SplitTunnelMode
 import com.example.model.Subscription
 import com.example.model.TileOrderManager
 import com.example.model.TrafficSnapshot
@@ -63,10 +62,12 @@ import com.example.model.VpnProfile
 import com.example.model.WarpConfig
 import com.example.model.WarpEndpointResult
 import com.example.model.WarpMode
+import com.example.vpn.ConnectionDropEvaluator
 import com.example.vpn.HasuapVpnService
 import com.example.vpn.RootProbeStatus
 import com.example.vpn.RootSystemHelper
 import com.example.vpn.SingBoxCoreBridge
+import com.example.vpn.TunnelHealthState
 import com.example.vpn.XrayCoreBridge
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -83,12 +84,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -187,11 +191,28 @@ class HasuapViewModel(
     val serviceCheckState: StateFlow<ServiceCheckUiState> = _serviceCheckState.asStateFlow()
     private var serviceCheckJob: Job? = null
 
+    private data class CachedServiceMatch(
+        val targetKey: String,
+        val targetName: String,
+        val availableIds: Set<String>,
+        val bestProfileId: String?,
+        val bestLatencyMs: Int,
+        val timestampMs: Long
+    )
+
     private val _servicePickerState = MutableStateFlow(ServicePickerUiState())
     val servicePickerState: StateFlow<ServicePickerUiState> = _servicePickerState.asStateFlow()
     private var servicePickerJob: Job? = null
     private var tunnelLaunchJob: Job? = null
     private var applyMatchedJob: Job? = null
+    private var dropRecoveryJob: Job? = null
+    private var lastHandledDropEventId: Long = 0L
+    @Volatile
+    private var cachedServiceMatch: CachedServiceMatch? = null
+    private val serviceMatchCacheVersion = MutableStateFlow(0L)
+
+    private val _lastPingRefreshAtMs = MutableStateFlow(System.currentTimeMillis())
+    val lastPingRefreshAtMs: StateFlow<Long> = _lastPingRefreshAtMs.asStateFlow()
 
     private val _isRefreshingSubs = MutableStateFlow(false)
     val isRefreshingSubs: StateFlow<Boolean> = _isRefreshingSubs.asStateFlow()
@@ -226,6 +247,7 @@ class HasuapViewModel(
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
     val connectionState: StateFlow<ConnectionState> = HasuapVpnService.connectionState
+    val tunnelHealthState: StateFlow<TunnelHealthState> = HasuapVpnService.healthState
     val coreStatus: StateFlow<CoreEngineStatus> = HasuapVpnService.coreStatus
     val mixedProxyActive: StateFlow<Boolean> = HasuapVpnService.mixedProxyActive
     val activeTunnelMode: StateFlow<TunnelMode> = HasuapVpnService.activeTunnelMode
@@ -283,13 +305,41 @@ class HasuapViewModel(
             initialVaultSnapshot.routingRules.sortedBy { it.priority }
         )
 
+    private fun activeCachedVerifiedIds(
+        cfg: TunnelSettings,
+        customTiles: List<CustomServiceTile>,
+        profilesList: List<VpnProfile>,
+        maxAgeMs: Long = 10 * 60_000L
+    ): Set<String>? {
+        val cache = cachedServiceMatch ?: return null
+        val key = cfg.autoSelectConfig.targetCacheKey(customTiles) ?: return null
+        if (cache.targetKey != key) return null
+        if (System.currentTimeMillis() - cache.timestampMs > maxAgeMs) return null
+        val valid = profilesList.asSequence()
+            .map { it.id }
+            .filter { it.isNotBlank() && it in cache.availableIds }
+            .toSet()
+        return valid.takeIf { it.isNotEmpty() }
+    }
+
     val activeProfile: StateFlow<VpnProfile?> = combine(
         profiles,
         settings,
-        localPrefs
-    ) { list, cfg, lp ->
+        localPrefs,
+        serviceMatchCacheVersion
+    ) { list, cfg, lp, _ ->
+        val verified = if (cfg.selectionModeEnum != SelectionMode.MANUAL) {
+            activeCachedVerifiedIds(cfg, lp.customServiceTiles, list)
+        } else {
+            null
+        }
+        val pool = if (!verified.isNullOrEmpty()) {
+            list.filter { it.id in verified }.ifEmpty { list }
+        } else {
+            list
+        }
         LatencyProber.selectBestNode(
-            profiles = list,
+            profiles = pool,
             settings = cfg,
             currentSelectedId = lp.selectedProfileId
         )
@@ -321,23 +371,46 @@ class HasuapViewModel(
         VpnService.prepare(appContext)
     }
 
+    private data class CompiledPrefsKey(
+        val selectedProfileId: String?,
+        val tunnelMode: TunnelMode,
+        val listenAddress: String,
+        val sanitizedPort: Int,
+        val customServiceTiles: List<CustomServiceTile>
+    )
+
     val compiledConfig: StateFlow<CompiledSingBoxResult> = combine(
         profiles,
-        localPrefs,
+        localPrefs.map { lp ->
+            CompiledPrefsKey(
+                selectedProfileId = lp.selectedProfileId,
+                tunnelMode = lp.stealth.tunnelMode,
+                listenAddress = lp.stealth.listenAddress,
+                sanitizedPort = lp.stealth.sanitizedPort,
+                customServiceTiles = lp.customServiceTiles
+            )
+        }.distinctUntilChanged(),
         settings,
-        routingRules
-    ) { list, lp, cfg, rules ->
+        routingRules,
+        serviceMatchCacheVersion
+    ) { list, lpKey, cfg, rules, _ ->
         runCatching {
+            val verifiedIds = if (cfg.selectionModeEnum != SelectionMode.MANUAL) {
+                activeCachedVerifiedIds(cfg, lpKey.customServiceTiles, list)
+            } else {
+                null
+            }
             SingBoxConfigCompiler.compile(
                 profiles = list,
-                selectedProfileId = lp.selectedProfileId,
+                selectedProfileId = lpKey.selectedProfileId,
                 settings = cfg,
                 rules = rules,
                 selfPackageName = appContext.packageName,
-                includeTunInbound = lp.stealth.tunnelMode == TunnelMode.TUN,
+                includeTunInbound = lpKey.tunnelMode == TunnelMode.TUN,
                 includeMixedInbound = true,
-                mixedListenAddress = lp.stealth.listenAddress,
-                mixedPort = lp.stealth.sanitizedPort
+                mixedListenAddress = lpKey.listenAddress,
+                mixedPort = lpKey.sanitizedPort,
+                verifiedServiceIds = verifiedIds
             )
         }.getOrElse { err ->
             LiveLogBuffer.e("Compiler", "Preview compile fallback: ${err.message}")
@@ -349,11 +422,13 @@ class HasuapViewModel(
                 warnings = listOf(err.localizedMessage ?: "Compile error")
             )
         }
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000L),
-        SingBoxConfigCompiler.compile(emptyList(), null, TunnelSettings(), emptyList(), appContext.packageName)
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            SingBoxConfigCompiler.compile(emptyList(), null, TunnelSettings(), emptyList(), appContext.packageName)
+        )
 
     init {
         val modeTag = if (isCloudMode) "cloud" else "local"
@@ -416,8 +491,135 @@ class HasuapViewModel(
                     syncCustomServiceResults(customTiles)
                 }
         }
+        // Coordinate recovery when background service watchdog detects a tunnel drop
+        safeLaunch {
+            HasuapVpnService.dropEvent.collect { event ->
+                if (event.id > 0L && event.id != lastHandledDropEventId) {
+                    lastHandledDropEventId = event.id
+                    if (connectionState.value == ConnectionState.CONNECTED) {
+                        handleTunnelDropEvent(event.reason)
+                    }
+                }
+            }
+        }
+        // Automatic periodic ping refresh at configured interval (default every 5 minutes)
+        safeLaunch {
+            combine(
+                localPrefs.map { it.pingAutoRefreshEnabled to it.sanitizedPingAutoRefreshMinutes }.distinctUntilChanged(),
+                profiles.map { it.isNotEmpty() }.distinctUntilChanged()
+            ) { (enabled, minutes), hasProfiles ->
+                Triple(enabled, minutes, hasProfiles)
+            }.collectLatest { (enabled, minutes, hasProfiles) ->
+                if (!enabled || !hasProfiles) return@collectLatest
+                while (isActive) {
+                    val waitMs = ConnectionDropEvaluator.computeNextPingDelayMs(
+                        intervalMinutes = minutes,
+                        lastCompletedAtMs = _lastPingRefreshAtMs.value,
+                        nowMs = System.currentTimeMillis()
+                    )
+                    delay(waitMs)
+                    val conn = connectionState.value
+                    if (!_isPingingAll.value &&
+                        conn != ConnectionState.CONNECTING &&
+                        conn != ConnectionState.TESTING &&
+                        profiles.value.isNotEmpty()
+                    ) {
+                        runPingAll(silent = true)
+                    } else {
+                        _lastPingRefreshAtMs.value = System.currentTimeMillis() -
+                            ((minutes * 60_000L) - 15_000L).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
         // Quietly check GitHub latest release tag on startup (non-blocking, ignores offline errors)
         checkForUpdates(manual = false)
+    }
+
+    private fun handleTunnelDropEvent(reason: String) {
+        val stealth = localPrefs.value.stealth
+        if (!stealth.autoDetectDrop) return
+        if (!stealth.autoReconnectOnDrop) {
+            emitMessage(currentStrings().msgDropDetected)
+            return
+        }
+        if (dropRecoveryJob?.isActive == true) return
+        dropRecoveryJob = safeLaunch {
+            LiveLogBuffer.i("Watchdog", "Coordinating recovery after drop: $reason")
+            emitMessage(currentStrings().msgDropReconnecting)
+            val cfg = settings.value
+            var nodeList = profiles.value
+            val customTiles = localPrefs.value.customServiceTiles
+            val failedId = localPrefs.value.selectedProfileId
+            val isPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
+            val targetService = if (cfg.selectionModeEnum != SelectionMode.MANUAL && !isPureWarp) {
+                cfg.autoSelectConfig.resolveTargetService(customTiles)
+            } else {
+                null
+            }
+            val verifiedIds = if (targetService != null) {
+                activeCachedVerifiedIds(cfg, customTiles, nodeList)
+            } else {
+                null
+            }
+            val needsFreshServiceProbe = targetService != null && verifiedIds == null && nodeList.isNotEmpty()
+            var targetId = failedId
+            if (!needsFreshServiceProbe &&
+                cfg.selectionModeEnum != SelectionMode.MANUAL &&
+                nodeList.size > 1 &&
+                !isPureWarp
+            ) {
+                val eligiblePool = if (!verifiedIds.isNullOrEmpty()) {
+                    nodeList.filter { it.id in verifiedIds }.ifEmpty { nodeList }
+                } else {
+                    nodeList
+                }
+                val measured = withTimeoutOrNull(12_000L) {
+                    LatencyProber.measureAll(eligiblePool)
+                }
+                if (!measured.isNullOrEmpty()) {
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfilePingsBatch(measured)
+                    }
+                    nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+                }
+                val updatedPool = if (!verifiedIds.isNullOrEmpty()) {
+                    nodeList.filter { it.id in verifiedIds }.ifEmpty { nodeList }
+                } else {
+                    nodeList
+                }
+                val alternatives = if (!failedId.isNullOrBlank()) {
+                    updatedPool.filterNot { it.id == failedId }
+                } else {
+                    emptyList()
+                }
+                val bestAlt = LatencyProber.selectBestNode(
+                    profiles = alternatives,
+                    settings = cfg,
+                    currentSelectedId = null
+                )?.takeIf { it.lastPingMs > 0 }
+                val chosen = bestAlt ?: LatencyProber.selectBestNode(
+                    profiles = updatedPool,
+                    settings = cfg,
+                    currentSelectedId = failedId
+                )
+                if (chosen != null) {
+                    targetId = chosen.id
+                    prefsRepo.setSelectedProfileId(chosen.id)
+                    if (targetService != null) {
+                        cachedServiceMatch = cachedServiceMatch?.copy(bestProfileId = chosen.id)
+                    }
+                }
+            }
+            if (connectionState.value == ConnectionState.CONNECTED) {
+                launchTunnelAfterPermission(
+                    overrideSettings = cfg,
+                    overrideSelectedId = if (cfg.selectionModeEnum == SelectionMode.MANUAL) targetId else null,
+                    skipAutoProbe = !needsFreshServiceProbe,
+                    forceServiceProbe = needsFreshServiceProbe
+                )
+            }
+        }
     }
 
     private fun syncCustomServiceResults(customTiles: List<CustomServiceTile>) {
@@ -459,6 +661,54 @@ class HasuapViewModel(
 
     // --- VPN Connection & Hiddify Auto-Select ---
 
+    private fun prepareAndLaunchTunnel(
+        stealth: StealthKeepAliveConfig,
+        onRequestVpnPermission: ((Intent) -> Unit)?,
+        overrideSettings: TunnelSettings? = null,
+        overrideSelectedId: String? = null,
+        skipAutoProbe: Boolean = false,
+        forceServiceProbe: Boolean = false,
+        onPermissionUnavailable: (() -> Unit)? = null
+    ) {
+        if (stealth.tunnelMode == TunnelMode.PROXY) {
+            launchTunnelAfterPermission(
+                overrideSettings = overrideSettings,
+                overrideSelectedId = overrideSelectedId,
+                overrideStealth = stealth,
+                skipAutoProbe = skipAutoProbe,
+                forceServiceProbe = forceServiceProbe
+            )
+            return
+        }
+        prepareVpnIntentSafely()
+            .onSuccess { prepareIntent ->
+                if (prepareIntent != null) {
+                    if (onRequestVpnPermission != null) {
+                        _pendingVpnConnect.value = true
+                        onRequestVpnPermission(prepareIntent)
+                    } else {
+                        onPermissionUnavailable?.invoke()
+                    }
+                } else {
+                    launchTunnelAfterPermission(
+                        overrideSettings = overrideSettings,
+                        overrideSelectedId = overrideSelectedId,
+                        overrideStealth = stealth,
+                        skipAutoProbe = skipAutoProbe,
+                        forceServiceProbe = forceServiceProbe
+                    )
+                }
+            }
+            .onFailure { err ->
+                LiveLogBuffer.e("VpnService", "VpnService.prepare failed: ${err.message}")
+                if (onPermissionUnavailable != null) {
+                    onPermissionUnavailable.invoke()
+                } else {
+                    emitMessage(err.localizedMessage ?: currentStrings().msgVpnPermissionDenied)
+                }
+            }
+    }
+
     fun requestToggleConnection(onRequestVpnPermission: (Intent) -> Unit) {
         val state = connectionState.value
         if (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING || state == ConnectionState.TESTING) {
@@ -471,25 +721,10 @@ class HasuapViewModel(
             emitMessage(currentStrings().msgNeedServerOrWarp)
             return
         }
-        val stealth = localPrefs.value.stealth
-        if (stealth.tunnelMode == TunnelMode.PROXY) {
-            // Proxy-only mode starts sing-box mixed HTTP/SOCKS5 without opening Android VPN TUN
-            launchTunnelAfterPermission(overrideStealth = stealth)
-            return
-        }
-        prepareVpnIntentSafely()
-            .onSuccess { prepareIntent ->
-                if (prepareIntent != null) {
-                    _pendingVpnConnect.value = true
-                    onRequestVpnPermission(prepareIntent)
-                } else {
-                    launchTunnelAfterPermission(overrideStealth = stealth)
-                }
-            }
-            .onFailure { err ->
-                LiveLogBuffer.e("VpnService", "VpnService.prepare failed: ${err.message}")
-                emitMessage(err.localizedMessage ?: currentStrings().msgVpnPermissionDenied)
-            }
+        prepareAndLaunchTunnel(
+            stealth = localPrefs.value.stealth,
+            onRequestVpnPermission = onRequestVpnPermission
+        )
     }
 
     fun onVpnPermissionResult(granted: Boolean) {
@@ -508,7 +743,8 @@ class HasuapViewModel(
         overrideSelectedId: String? = null,
         overrideCoreEngine: CoreEnginePreference? = null,
         overrideStealth: StealthKeepAliveConfig? = null,
-        skipAutoProbe: Boolean = false
+        skipAutoProbe: Boolean = false,
+        forceServiceProbe: Boolean = false
     ) {
         val previousLaunch = tunnelLaunchJob
         previousLaunch?.cancel()
@@ -521,6 +757,7 @@ class HasuapViewModel(
             try {
                 var cfg = overrideSettings ?: settings.value
                 var nodeList = profiles.value
+                val customServiceTiles = localPrefs.value.customServiceTiles
                 val hasWarpDirect = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
 
                 // If WARP is enabled without credentials, auto-register a real X25519 account before starting sing-box
@@ -555,14 +792,82 @@ class HasuapViewModel(
                     if (abortLaunch) return@safeLaunch
                 }
 
-                // Hiddify-style auto-probe when in UrlTest / Fallback and no node has been measured yet
-                if (!skipAutoProbe &&
+                // Service-targeted auto-selection: probe chosen service & restrict pool to AVAILABLE servers
+                val targetService = if (!hasWarpDirect &&
+                    cfg.selectionModeEnum != SelectionMode.MANUAL &&
+                    overrideSelectedId == null
+                ) {
+                    cfg.autoSelectConfig.resolveTargetService(customServiceTiles)
+                } else {
+                    null
+                }
+                var verifiedServiceIds: Set<String>? = null
+                var serviceWinnerId: String? = null
+
+                if (targetService != null && nodeList.isNotEmpty()) {
+                    verifiedServiceIds = if (forceServiceProbe) {
+                        null
+                    } else {
+                        activeCachedVerifiedIds(cfg, customServiceTiles, nodeList)
+                    }
+                    if (verifiedServiceIds != null) {
+                        val cache = cachedServiceMatch
+                        if (cache != null && cache.bestProfileId in verifiedServiceIds) {
+                            serviceWinnerId = cache.bestProfileId
+                        }
+                    } else if (!skipAutoProbe || forceServiceProbe) {
+                        HasuapVpnService.setTestingState()
+                        emitMessage(String.format(currentStrings().msgServiceAutoPicking, targetService.name))
+                        val matchResults = ServiceServerMatcher.findWorkingServersForService(
+                            context = appContext,
+                            target = targetService,
+                            profiles = nodeList,
+                            settings = cfg,
+                            activeProfileId = localPrefs.value.selectedProfileId,
+                            stopAfterFirstWorkingBatch = true
+                        )
+                        val availableResults = matchResults.filter { it.status == ServerMatchStatus.AVAILABLE }
+                        val winner = ServiceServerMatcher.selectBestWorkingResult(availableResults, cfg.autoSelectConfig)
+                        if (availableResults.isNotEmpty()) {
+                            val ids = availableResults.mapNotNull { it.profile.id.takeIf(String::isNotBlank) }.toSet()
+                            verifiedServiceIds = ids.takeIf { it.isNotEmpty() }
+                            serviceWinnerId = winner?.profile?.id
+                            cachedServiceMatch = CachedServiceMatch(
+                                targetKey = "${targetService.id}:${targetService.url}",
+                                targetName = targetService.name,
+                                availableIds = ids,
+                                bestProfileId = serviceWinnerId,
+                                bestLatencyMs = winner?.latencyMs ?: -1,
+                                timestampMs = System.currentTimeMillis()
+                            )
+                            serviceMatchCacheVersion.value = System.currentTimeMillis()
+                            if (winner != null) {
+                                LiveLogBuffer.i(
+                                    "ServiceMatch",
+                                    "Auto-selected '${winner.profile.name}' (${winner.latencyMs} ms) for '${targetService.name}' (${ids.size} verified)"
+                                )
+                                emitMessage(
+                                    String.format(
+                                        currentStrings().msgServiceAutoPicked,
+                                        targetService.name,
+                                        winner.profile.name,
+                                        winner.latencyMs.coerceAtLeast(1)
+                                    )
+                                )
+                            }
+                        } else {
+                            LiveLogBuffer.w("ServiceMatch", "No AVAILABLE nodes found for '${targetService.name}'; falling back to latency selection")
+                            emitMessage(String.format(currentStrings().servicePickerDoneNone, targetService.name))
+                        }
+                    }
+                } else if (!skipAutoProbe &&
                     !hasWarpDirect &&
                     cfg.autoSelectConfig.autoProbeOnConnect &&
                     nodeList.size > 1 &&
                     cfg.selectionModeEnum != SelectionMode.MANUAL &&
                     nodeList.none { it.lastPingMs > 0 }
                 ) {
+                    // Hiddify-style auto-probe when in UrlTest / Fallback and no node has been measured yet
                     HasuapVpnService.setTestingState()
                     val measured = LatencyProber.measureAll(nodeList)
                     if (measured.isNotEmpty()) {
@@ -572,8 +877,15 @@ class HasuapViewModel(
                 }
 
                 val selectedId = overrideSelectedId ?: localPrefs.value.selectedProfileId
-                val chosen = LatencyProber.selectBestNode(
-                    profiles = nodeList,
+                val selectionPool = if (!verifiedServiceIds.isNullOrEmpty()) {
+                    nodeList.filter { it.id in verifiedServiceIds }.ifEmpty { nodeList }
+                } else {
+                    nodeList
+                }
+                val chosen = serviceWinnerId?.let { winId ->
+                    selectionPool.firstOrNull { it.id == winId }
+                } ?: LatencyProber.selectBestNode(
+                    profiles = selectionPool,
                     settings = cfg,
                     currentSelectedId = selectedId
                 )
@@ -588,7 +900,12 @@ class HasuapViewModel(
                             SelectionMode.FALLBACK -> "${currentStrings().modeFallback} • "
                             SelectionMode.MANUAL -> ""
                         }
-                        "$modePrefix${chosen.name}"
+                        val svcSuffix = if (targetService != null && !verifiedServiceIds.isNullOrEmpty()) {
+                            " [${targetService.name}]"
+                        } else {
+                            ""
+                        }
+                        "$modePrefix${chosen.name}$svcSuffix"
                     }
                     else -> "Hasuap"
                 }
@@ -632,7 +949,8 @@ class HasuapViewModel(
                     includeMixedInbound = true,
                     mixedListenAddress = stealth.listenAddress,
                     mixedPort = stealth.sanitizedPort,
-                    xraySocksPortsByProfileId = xrayPorts
+                    xraySocksPortsByProfileId = xrayPorts,
+                    verifiedServiceIds = verifiedServiceIds
                 )
                 val fallbackCompiled = SingBoxConfigCompiler.compile(
                     profiles = nodeList,
@@ -648,7 +966,8 @@ class HasuapViewModel(
                     mixedPort = stealth.sanitizedPort,
                     overrideTunStack = if (includeTun) "gvisor" else null,
                     xraySocksPortsByProfileId = xrayPorts,
-                    enableCacheFile = false
+                    enableCacheFile = false,
+                    verifiedServiceIds = verifiedServiceIds
                 )
                 compiled.warnings.forEach { LiveLogBuffer.w("Compiler", it) }
 
@@ -666,7 +985,8 @@ class HasuapViewModel(
                     xrayConfigJson = xrayBridge?.configJson.orEmpty(),
                     xrayReadyPort = xrayBridge?.ports?.firstOrNull() ?: 0,
                     xrayNodeCount = xrayBridge?.nodeCount ?: 0,
-                    stealth = stealth
+                    stealth = stealth,
+                    probeEndpoint = cfg.urlTestEndpoint
                 )
                 startedService = true
             } catch (ce: CancellationException) {
@@ -886,64 +1206,86 @@ class HasuapViewModel(
     }
 
     fun pingAllProfiles() {
+        if (profiles.value.isEmpty() || _isPingingAll.value) return
+        safeLaunch {
+            runPingAll(silent = false)
+        }
+    }
+
+    private suspend fun runPingAll(silent: Boolean) {
         val list = profiles.value
         if (list.isEmpty() || _isPingingAll.value) return
-        safeLaunch {
-            _isPingingAll.value = true
-            val activeId = activeProfile.value?.id
-            val isPureWarp = settings.value.warpConfig.enabled &&
-                settings.value.warpConfig.modeEnum == WarpMode.DIRECT
-            val collected = ConcurrentHashMap<String, Int>()
-            try {
-                val measured = withTimeoutOrNull(45_000L) {
-                    LatencyProber.measureAll(list) { id, pingMs ->
-                        if (id.isNotBlank()) {
-                            collected[id] = pingMs
-                        }
-                        if (!isPureWarp && id == activeId) {
-                            _activePingState.value = ActivePingState(
-                                pingMs = pingMs,
-                                isTesting = false,
-                                viaTunnel = false,
-                                targetKey = id
-                            )
-                            _pingingIds.value = _pingingIds.value - id
-                        }
+        _isPingingAll.value = true
+        val activeId = activeProfile.value?.id
+        val isPureWarp = settings.value.warpConfig.enabled &&
+            settings.value.warpConfig.modeEnum == WarpMode.DIRECT
+        val collected = ConcurrentHashMap<String, Int>()
+        try {
+            val measured = withTimeoutOrNull(45_000L) {
+                LatencyProber.measureAll(list) { id, pingMs ->
+                    if (id.isNotBlank()) {
+                        collected[id] = pingMs
                     }
-                }
-                val results = measured ?: collected.toMap()
-                _isPingingAll.value = false
-                if (!isPureWarp && activeId != null) {
-                    results[activeId]?.let { activeMs ->
+                    if (!isPureWarp && id == activeId) {
                         _activePingState.value = ActivePingState(
-                            pingMs = activeMs,
+                            pingMs = pingMs,
                             isTesting = false,
                             viaTunnel = false,
-                            targetKey = activeId
+                            targetKey = id
                         )
+                        _pingingIds.value = _pingingIds.value - id
                     }
                 }
-                if (results.isNotEmpty()) {
-                    withTimeoutOrNull(4_000L) {
-                        repository.updateProfilePingsBatch(results)
-                    }
-                }
-                val reachable = results.values.count { it > 0 }
-                val curSettings = settings.value
-                if (curSettings.selectionModeEnum != SelectionMode.MANUAL && results.isNotEmpty()) {
-                    val updated = list.map { it.copy(lastPingMs = results[it.id] ?: it.lastPingMs) }
-                    LatencyProber.selectBestNode(
-                        profiles = updated,
-                        settings = curSettings,
-                        currentSelectedId = localPrefs.value.selectedProfileId
-                    )?.let { best ->
-                        prefsRepo.setSelectedProfileId(best.id)
-                    }
-                }
-                emitMessage(String.format(currentStrings().msgPingDone, reachable))
-            } finally {
-                _isPingingAll.value = false
             }
+            val results = measured ?: collected.toMap()
+            _isPingingAll.value = false
+            _lastPingRefreshAtMs.value = System.currentTimeMillis()
+            if (!isPureWarp && activeId != null) {
+                results[activeId]?.let { activeMs ->
+                    _activePingState.value = ActivePingState(
+                        pingMs = activeMs,
+                        isTesting = false,
+                        viaTunnel = false,
+                        targetKey = activeId
+                    )
+                }
+            }
+            if (results.isNotEmpty()) {
+                withTimeoutOrNull(4_000L) {
+                    repository.updateProfilePingsBatch(results)
+                }
+            }
+            val reachable = results.values.count { it > 0 }
+            val curSettings = settings.value
+            val isDisconnected = connectionState.value == ConnectionState.DISCONNECTED ||
+                connectionState.value == ConnectionState.ERROR
+            if (curSettings.selectionModeEnum != SelectionMode.MANUAL &&
+                results.isNotEmpty() &&
+                (!silent || isDisconnected)
+            ) {
+                val updated = list.map { it.copy(lastPingMs = results[it.id] ?: it.lastPingMs) }
+                val lp = localPrefs.value
+                val verified = activeCachedVerifiedIds(curSettings, lp.customServiceTiles, updated)
+                val pool = if (!verified.isNullOrEmpty()) {
+                    updated.filter { it.id in verified }.ifEmpty { updated }
+                } else {
+                    updated
+                }
+                LatencyProber.selectBestNode(
+                    profiles = pool,
+                    settings = curSettings,
+                    currentSelectedId = lp.selectedProfileId
+                )?.let { best ->
+                    prefsRepo.setSelectedProfileId(best.id)
+                }
+            }
+            if (silent) {
+                LiveLogBuffer.d("AutoPing", "Auto-refreshed latency: $reachable/${list.size} reachable")
+            } else {
+                emitMessage(String.format(currentStrings().msgPingDone, reachable))
+            }
+        } finally {
+            _isPingingAll.value = false
         }
     }
 
@@ -1283,6 +1625,22 @@ class HasuapViewModel(
                 val finalState = _servicePickerState.value
                 val okCount = finalState.availableCount
                 val total = finalState.totalCount
+                val availResults = finalState.results.filter { it.status == ServerMatchStatus.AVAILABLE }
+                if (availResults.isNotEmpty()) {
+                    val winner = ServiceServerMatcher.selectBestWorkingResult(
+                        availResults,
+                        settings.value.autoSelectConfig
+                    )
+                    cachedServiceMatch = CachedServiceMatch(
+                        targetKey = "${target.id}:${target.url}",
+                        targetName = target.name,
+                        availableIds = availResults.mapNotNull { it.profile.id.takeIf(String::isNotBlank) }.toSet(),
+                        bestProfileId = winner?.profile?.id,
+                        bestLatencyMs = winner?.latencyMs ?: -1,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                    serviceMatchCacheVersion.value = System.currentTimeMillis()
+                }
                 LiveLogBuffer.i(
                     "ServiceMatch",
                     "Done for '${target.name}': available=$okCount, geo=${finalState.geoBlockedCount}, blocked=${finalState.blockedCount} / $total"
@@ -1342,37 +1700,13 @@ class HasuapViewModel(
             LiveLogBuffer.i("ServiceMatch", "Applied matched server '${profile.name}' for '$targetName'")
             emitMessage(String.format(currentStrings().servicePickerSelectedMsg, profile.name, targetName))
 
-            val stealth = localPrefs.value.stealth
-            val curState = connectionState.value
-            if (curState == ConnectionState.CONNECTED ||
-                curState == ConnectionState.CONNECTING ||
-                stealth.tunnelMode == TunnelMode.PROXY
-            ) {
-                launchTunnelAfterPermission(
-                    overrideSettings = updated,
-                    overrideSelectedId = profile.id,
-                    overrideStealth = stealth,
-                    skipAutoProbe = true
-                )
-            } else {
-                prepareVpnIntentSafely()
-                    .onSuccess { prepareIntent ->
-                        if (prepareIntent != null) {
-                            _pendingVpnConnect.value = true
-                            onRequestVpnPermission(prepareIntent)
-                        } else {
-                            launchTunnelAfterPermission(
-                                overrideSettings = updated,
-                                overrideSelectedId = profile.id,
-                                overrideStealth = stealth,
-                                skipAutoProbe = true
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        emitMessage(err.localizedMessage ?: currentStrings().msgVpnPermissionDenied)
-                    }
-            }
+            prepareAndLaunchTunnel(
+                stealth = localPrefs.value.stealth,
+                onRequestVpnPermission = onRequestVpnPermission,
+                overrideSettings = updated,
+                overrideSelectedId = profile.id,
+                skipAutoProbe = true
+            )
         }
     }
 
@@ -1633,19 +1967,161 @@ class HasuapViewModel(
         }
     }
 
+    fun setAutoSelectServiceTarget(
+        serviceId: String,
+        customUrl: String = "",
+        switchToAutoIfManual: Boolean = true,
+        reconnectIfActive: Boolean = true
+    ) {
+        safeLaunch {
+            val cleanId = serviceId.trim()
+            val cleanUrl = customUrl.trim()
+            val customTiles = localPrefs.value.customServiceTiles
+            if (cleanId == ServiceReachabilityChecker.CUSTOM_TARGET_ID) {
+                val parsed = ServiceReachabilityChecker.buildCustomTarget(cleanUrl)
+                if (parsed == null) {
+                    emitMessage(currentStrings().servicePickerCustomInvalid)
+                    return@safeLaunch
+                }
+            }
+            val current = localVault.currentSnapshot().settings
+            val wasPureWarp = current.warpConfig.enabled && current.warpConfig.modeEnum == WarpMode.DIRECT
+            val nextAutoCfg = current.autoSelectConfig.copy(
+                targetServiceId = cleanId,
+                targetServiceUrl = if (cleanId == ServiceReachabilityChecker.CUSTOM_TARGET_ID) cleanUrl else ""
+            )
+            val resolved = nextAutoCfg.resolveTargetService(customTiles)
+            val nextMode = if (resolved != null && switchToAutoIfManual && current.selectionModeEnum == SelectionMode.MANUAL) {
+                SelectionMode.URLTEST.key
+            } else {
+                current.selectionMode
+            }
+            val next = current.copy(
+                selectionMode = nextMode,
+                warpConfig = if (resolved != null && wasPureWarp) {
+                    current.warpConfig.copy(enabled = false, mode = WarpMode.PROXY_TO_WARP.key)
+                } else {
+                    current.warpConfig
+                },
+                autoSelectConfig = nextAutoCfg
+            )
+            repository.saveTunnelSettings(next)
+                .onSuccess {
+                    if (resolved == null) {
+                        cachedServiceMatch = null
+                        serviceMatchCacheVersion.value = System.currentTimeMillis()
+                        emitMessage(currentStrings().msgServiceAutoTargetCleared)
+                    } else {
+                        LiveLogBuffer.i("ServiceMatch", "Auto-select target set -> ${resolved.name} (${resolved.url})")
+                        emitMessage(String.format(currentStrings().msgServiceAutoTargetSaved, resolved.name))
+                    }
+                    val curState = connectionState.value
+                    if (reconnectIfActive &&
+                        (curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING) &&
+                        profiles.value.isNotEmpty()
+                    ) {
+                        val hasCache = resolved != null &&
+                            activeCachedVerifiedIds(next, customTiles, profiles.value) != null
+                        launchTunnelAfterPermission(
+                            overrideSettings = next,
+                            skipAutoProbe = hasCache || resolved == null,
+                            forceServiceProbe = resolved != null && !hasCache
+                        )
+                    }
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Settings sync error") }
+        }
+    }
+
+    fun autoPickAndConnectForService(
+        serviceId: String? = null,
+        customUrl: String? = null,
+        onRequestVpnPermission: (Intent) -> Unit
+    ) {
+        val pickerState = _servicePickerState.value
+        val resolvedId = (serviceId ?: pickerState.selectedTargetId).trim()
+        val resolvedCustomUrl = (customUrl ?: pickerState.customUrlInput).trim()
+        val customTiles = localPrefs.value.customServiceTiles
+
+        val targetObj = if (resolvedId == ServiceReachabilityChecker.CUSTOM_TARGET_ID) {
+            val parsed = ServiceReachabilityChecker.buildCustomTarget(resolvedCustomUrl)
+            if (parsed == null) {
+                _servicePickerState.update { it.copy(customUrlError = true) }
+                emitMessage(currentStrings().servicePickerCustomInvalid)
+                return
+            }
+            parsed
+        } else {
+            localPrefs.value.allServiceTargets().firstOrNull { it.id == resolvedId }
+                ?: ServiceReachabilityChecker.targets.first()
+        }
+
+        if (profiles.value.isEmpty()) {
+            emitMessage(currentStrings().servicePickerNoServers)
+            return
+        }
+
+        _servicePickerState.update { it.copy(isOpen = false, customUrlError = false) }
+        safeLaunch {
+            stopAndAwaitServicePicker()
+            val current = localVault.currentSnapshot().settings
+            val wasPureWarp = current.warpConfig.enabled && current.warpConfig.modeEnum == WarpMode.DIRECT
+            val next = current.copy(
+                selectionMode = if (current.selectionModeEnum == SelectionMode.MANUAL) {
+                    SelectionMode.URLTEST.key
+                } else {
+                    current.selectionMode
+                },
+                warpConfig = if (wasPureWarp) {
+                    current.warpConfig.copy(enabled = false, mode = WarpMode.PROXY_TO_WARP.key)
+                } else {
+                    current.warpConfig
+                },
+                autoSelectConfig = current.autoSelectConfig.copy(
+                    targetServiceId = targetObj.id,
+                    targetServiceUrl = if (targetObj.id == ServiceReachabilityChecker.CUSTOM_TARGET_ID) {
+                        resolvedCustomUrl
+                    } else {
+                        ""
+                    }
+                )
+            )
+            repository.saveTunnelSettings(next)
+            prepareAndLaunchTunnel(
+                stealth = localPrefs.value.stealth,
+                onRequestVpnPermission = onRequestVpnPermission,
+                overrideSettings = next,
+                forceServiceProbe = true
+            )
+        }
+    }
+
     fun updateAutoSelectSettings(transform: (TunnelSettings) -> TunnelSettings) {
         safeLaunch {
             val current = localVault.currentSnapshot().settings
+            val customTiles = localPrefs.value.customServiceTiles
+            val prevKey = current.autoSelectConfig.targetCacheKey(customTiles)
             val transformed = transform(current)
             val next = transformed.copy(
                 selectionMode = current.selectionMode,
                 warpConfig = current.warpConfig
             )
+            val nextKey = next.autoSelectConfig.targetCacheKey(customTiles)
+            if (prevKey != nextKey) {
+                if (nextKey == null) cachedServiceMatch = null
+                serviceMatchCacheVersion.value = System.currentTimeMillis()
+            }
             repository.saveTunnelSettings(next)
                 .onSuccess {
-                    if (next.selectionModeEnum != SelectionMode.MANUAL && profiles.value.isNotEmpty()) {
+                    val verifiedIds = activeCachedVerifiedIds(next, customTiles, profiles.value)
+                    val pool = if (!verifiedIds.isNullOrEmpty()) {
+                        profiles.value.filter { it.id in verifiedIds }.ifEmpty { profiles.value }
+                    } else {
+                        profiles.value
+                    }
+                    if (next.selectionModeEnum != SelectionMode.MANUAL && pool.isNotEmpty()) {
                         LatencyProber.selectBestNode(
-                            profiles = profiles.value,
+                            profiles = pool,
                             settings = next,
                             currentSelectedId = localPrefs.value.selectedProfileId
                         )?.let { best ->
@@ -1653,9 +2129,11 @@ class HasuapViewModel(
                         }
                     }
                     if (connectionState.value == ConnectionState.CONNECTED && profiles.value.isNotEmpty()) {
+                        val targetChangedToNewService = nextKey != null && prevKey != nextKey && verifiedIds == null
                         launchTunnelAfterPermission(
                             overrideSettings = next,
-                            skipAutoProbe = !next.autoSelectConfig.autoProbeOnConnect
+                            skipAutoProbe = !next.autoSelectConfig.autoProbeOnConnect && !targetChangedToNewService,
+                            forceServiceProbe = targetChangedToNewService
                         )
                     }
                 }
@@ -1959,6 +2437,17 @@ class HasuapViewModel(
         safeLaunch { prefsRepo.setDynamicColor(enabled) }
     }
 
+    fun setPingAutoRefresh(enabled: Boolean, minutes: Int) {
+        safeLaunch {
+            prefsRepo.setPingAutoRefresh(enabled, minutes)
+            LiveLogBuffer.i(
+                "AutoPing",
+                if (enabled) "Auto ping refresh enabled (every ${minutes.coerceIn(1, 1440)} min)"
+                else "Auto ping refresh disabled"
+            )
+        }
+    }
+
     fun setCoreEngine(engine: CoreEnginePreference) {
         safeLaunch {
             prefsRepo.setCoreEngine(engine)
@@ -1981,28 +2470,14 @@ class HasuapViewModel(
             val updated = prefsRepo.updateStealth { it.copy(tunnelMode = mode) }
             LiveLogBuffer.i("Mode", "Tunnel mode -> ${mode.key.uppercase()}")
             if (connectionState.value == ConnectionState.CONNECTED) {
-                if (mode == TunnelMode.TUN) {
-                    val prepResult = prepareVpnIntentSafely()
-                    if (prepResult.isFailure) {
+                prepareAndLaunchTunnel(
+                    stealth = updated,
+                    onRequestVpnPermission = onRequestVpnPermission,
+                    skipAutoProbe = true,
+                    onPermissionUnavailable = {
                         HasuapVpnService.stop(appContext)
                         emitMessage(currentStrings().msgVpnPermissionDenied)
-                        return@safeLaunch
                     }
-                    val prepareIntent = prepResult.getOrNull()
-                    if (prepareIntent != null) {
-                        if (onRequestVpnPermission != null) {
-                            _pendingVpnConnect.value = true
-                            onRequestVpnPermission(prepareIntent)
-                        } else {
-                            HasuapVpnService.stop(appContext)
-                            emitMessage(currentStrings().msgVpnPermissionDenied)
-                        }
-                        return@safeLaunch
-                    }
-                }
-                launchTunnelAfterPermission(
-                    overrideStealth = updated,
-                    skipAutoProbe = true
                 )
             }
         }
@@ -2019,26 +2494,11 @@ class HasuapViewModel(
                 prev.sanitizedPort != next.sanitizedPort ||
                 prev.allowLan != next.allowLan
             if (inboundChanged && connectionState.value == ConnectionState.CONNECTED) {
-                if (next.tunnelMode == TunnelMode.TUN) {
-                    val prepResult = prepareVpnIntentSafely()
-                    if (prepResult.isFailure) {
-                        HasuapVpnService.stop(appContext)
-                        return@safeLaunch
-                    }
-                    val prepareIntent = prepResult.getOrNull()
-                    if (prepareIntent != null) {
-                        if (onRequestVpnPermission != null) {
-                            _pendingVpnConnect.value = true
-                            onRequestVpnPermission(prepareIntent)
-                        } else {
-                            HasuapVpnService.stop(appContext)
-                        }
-                        return@safeLaunch
-                    }
-                }
-                launchTunnelAfterPermission(
-                    overrideStealth = next,
-                    skipAutoProbe = true
+                prepareAndLaunchTunnel(
+                    stealth = next,
+                    onRequestVpnPermission = onRequestVpnPermission,
+                    skipAutoProbe = true,
+                    onPermissionUnavailable = { HasuapVpnService.stop(appContext) }
                 )
             } else {
                 HasuapVpnService.updateRuntimeOptions(appContext, next)
@@ -2496,6 +2956,7 @@ class HasuapViewModel(
     fun clearLogs() = LiveLogBuffer.clear()
 
     override fun onCleared() {
+        dropRecoveryJob?.cancel()
         applyMatchedJob?.cancel()
         tunnelLaunchJob?.cancel()
         servicePickerJob?.cancel()

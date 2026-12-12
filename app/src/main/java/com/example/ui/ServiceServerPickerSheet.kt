@@ -50,12 +50,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -105,12 +107,16 @@ fun ServiceServerPickerSheet(
     customServiceTiles: List<CustomServiceTile> = emptyList(),
     activeProfileId: String?,
     isConnected: Boolean,
+    pinnedAutoTargetId: String = "",
+    pinnedAutoTargetUrl: String = "",
     onDismiss: () -> Unit,
     onSelectTarget: (String) -> Unit,
     onCustomUrlChange: (String) -> Unit,
     onSelectScope: (String) -> Unit,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
+    onAutoPickAndConnect: () -> Unit = {},
+    onPinAutoTarget: () -> Unit = {},
     onApplyServer: (VpnProfile) -> Unit,
     onToggleFavorite: (VpnProfile) -> Unit,
     onToggleLowPriority: (VpnProfile) -> Unit
@@ -471,6 +477,89 @@ fun ServiceServerPickerSheet(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            if (profiles.isNotEmpty() && !state.isScanning) {
+                val isCurrentlyPinned = pinnedAutoTargetId.isNotBlank() &&
+                    pinnedAutoTargetId == state.selectedTargetId &&
+                    (!isCustomSelected || pinnedAutoTargetUrl.trim().equals(state.customUrlInput.trim(), ignoreCase = true))
+                val targetValid = !isCustomSelected || ServiceReachabilityChecker.buildCustomTarget(state.customUrlInput) != null
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            keyboard?.hide()
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            scope.launch {
+                                runCatching { sheetState.hide() }
+                                onAutoPickAndConnect()
+                            }
+                        },
+                        enabled = targetValid,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("service_picker_auto_connect_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = strings.servicePickerAutoConnectBtn,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            keyboard?.hide()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPinAutoTarget()
+                        },
+                        enabled = isCurrentlyPinned || targetValid,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("service_picker_pin_autoselect_button")
+                    ) {
+                        if (isCurrentlyPinned) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = if (isCurrentlyPinned) {
+                                strings.servicePickerPinnedAutoTargetBtn
+                            } else {
+                                strings.servicePickerPinAutoTargetBtn
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isCurrentlyPinned) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 

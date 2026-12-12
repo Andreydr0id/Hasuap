@@ -91,7 +91,6 @@ import com.example.data.PreferencesRepository
 import com.example.i18n.LocalStrings
 import com.example.i18n.stringsFor
 import com.example.model.ConnectionState
-import com.example.model.IncyPreset
 import com.example.model.UiState
 import com.example.ui.DashboardScreen
 import com.example.ui.ProxiesScreen
@@ -377,6 +376,7 @@ private fun HasuapApp(
     }
 
     val connectionState by vm.connectionState.collectAsStateWithLifecycle()
+    val tunnelHealthState by vm.tunnelHealthState.collectAsStateWithLifecycle()
     val coreStatus by vm.coreStatus.collectAsStateWithLifecycle()
     val traffic by vm.traffic.collectAsStateWithLifecycle()
     val localPrefs by vm.localPrefs.collectAsStateWithLifecycle()
@@ -618,6 +618,7 @@ private fun HasuapApp(
                 when (selectedTab) {
                     0 -> DashboardScreen(
                         connectionState = connectionState,
+                        tunnelHealthState = tunnelHealthState,
                         coreStatus = coreStatus,
                         traffic = traffic,
                         activeProfile = activeProfile,
@@ -659,6 +660,9 @@ private fun HasuapApp(
                         onServiceCheckPreferTunnelChange = vm::setServiceCheckPreferTunnel,
                         onOpenServicePicker = { serviceId, autoStart ->
                             vm.openServicePicker(serviceId, autoStart)
+                        },
+                        onClearAutoSelectServiceTarget = {
+                            vm.setAutoSelectServiceTarget(serviceId = "", reconnectIfActive = false)
                         },
                         onOpenQrScanner = { showDashboardQrScanner = true },
                         onOpenProxies = { selectedTab = 1 },
@@ -752,6 +756,12 @@ private fun HasuapApp(
                         onConsumeRequestedSection = { requestedSettingsSection = null },
                         onUpdateSettings = vm::updateSettings,
                         onSaveAutoSelectSettings = vm::updateAutoSelectSettings,
+                        onSavePingAutoRefresh = vm::setPingAutoRefresh,
+                        onAutoPickForService = { serviceId, customUrl ->
+                            vm.autoPickAndConnectForService(serviceId = serviceId, customUrl = customUrl) { intent ->
+                                launchSafely { vpnPermissionLauncher.launch(intent) }
+                            }
+                        },
                         onPingAll = vm::pingAllProfiles,
                         onAddRule = vm::addRoutingRule,
                         onToggleRule = vm::toggleRoutingRule,
@@ -904,12 +914,35 @@ private fun HasuapApp(
         customServiceTiles = localPrefs.customServiceTiles,
         activeProfileId = activeProfile?.id,
         isConnected = connectionState == ConnectionState.CONNECTED,
+        pinnedAutoTargetId = settings.autoSelectConfig.targetServiceId,
+        pinnedAutoTargetUrl = settings.autoSelectConfig.targetServiceUrl,
         onDismiss = vm::closeServicePicker,
         onSelectTarget = vm::selectServicePickerTarget,
         onCustomUrlChange = vm::updateServicePickerCustomUrl,
         onSelectScope = vm::selectServicePickerScope,
         onStartScan = vm::startServiceServerMatch,
         onStopScan = vm::stopServiceServerMatch,
+        onAutoPickAndConnect = {
+            vm.autoPickAndConnectForService { intent ->
+                launchSafely { vpnPermissionLauncher.launch(intent) }
+            }
+        },
+        onPinAutoTarget = {
+            val st = servicePickerState
+            val isAlreadyPinned = settings.autoSelectConfig.targetServiceId == st.selectedTargetId &&
+                (st.selectedTargetId != com.example.core.ServiceReachabilityChecker.CUSTOM_TARGET_ID ||
+                    settings.autoSelectConfig.targetServiceUrl.trim().equals(st.customUrlInput.trim(), ignoreCase = true))
+            if (isAlreadyPinned) {
+                vm.setAutoSelectServiceTarget(serviceId = "", reconnectIfActive = false)
+            } else {
+                vm.setAutoSelectServiceTarget(
+                    serviceId = st.selectedTargetId,
+                    customUrl = st.customUrlInput,
+                    switchToAutoIfManual = true,
+                    reconnectIfActive = true
+                )
+            }
+        },
         onApplyServer = { profile ->
             vm.applyMatchedServer(profile) { intent ->
                 launchSafely { vpnPermissionLauncher.launch(intent) }

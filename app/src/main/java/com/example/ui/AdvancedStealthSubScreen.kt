@@ -1,10 +1,11 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -38,7 +40,10 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Card
@@ -46,6 +51,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -65,7 +72,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -117,9 +123,20 @@ internal fun AdvancedStealthSubScreen(
         mutableStateOf(RootSystemHelper.isIgnoringBatteryOptimizations(context))
     }
     var lanIp by remember { mutableStateOf<String?>(null) }
+    var rootExpanded by remember {
+        mutableStateOf(
+            rootStatus.granted || rootStatus.checked || stealth.rootGlobalProxy || stealth.rootOomProtect
+        )
+    }
 
     LaunchedEffect(stealth.allowLan) {
         lanIp = if (stealth.allowLan) RootSystemHelper.getLocalLanIpv4() else null
+    }
+
+    LaunchedEffect(rootStatus.granted, rootStatus.checked, stealth.rootGlobalProxy, stealth.rootOomProtect) {
+        if (rootStatus.granted || rootStatus.checked || stealth.rootGlobalProxy || stealth.rootOomProtect) {
+            rootExpanded = true
+        }
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -275,68 +292,78 @@ internal fun AdvancedStealthSubScreen(
                     }
                 }
 
-                // 2. Hide Connections — Without Root
+                // 2. Connection Drop Auto-Detection & Auto-Recovery — No Root
                 item {
                     StealthSectionBlock(
-                        title = strings.stealthSectionHideNoRoot,
+                        title = strings.dropDetectSectionTitle,
                         badge = strings.stealthBadgeNoRoot,
                         badgeIsRoot = false
                     ) {
                         StealthSwitchRow(
-                            icon = Icons.Outlined.VisibilityOff,
+                            icon = Icons.Outlined.Security,
                             iconBg = MaterialTheme.colorScheme.primaryContainer,
                             iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            title = strings.stealthExcludeRecentsTitle,
-                            subtitle = strings.stealthExcludeRecentsDesc,
-                            checked = stealth.excludeFromRecents,
+                            title = strings.dropDetectTitle,
+                            subtitle = strings.dropDetectDesc,
+                            checked = stealth.autoDetectDrop,
                             onCheckedChange = { enabled ->
-                                onUpdateStealth { it.copy(excludeFromRecents = enabled) }
+                                onUpdateStealth { it.copy(autoDetectDrop = enabled) }
                             },
-                            testTag = "stealth_exclude_recents_switch"
+                            testTag = "stealth_auto_detect_drop_switch"
                         )
-                        StealthDivider()
-                        StealthSwitchRow(
-                            icon = Icons.Outlined.ScreenshotMonitor,
-                            iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            title = strings.stealthBlockScreenshotsTitle,
-                            subtitle = strings.stealthBlockScreenshotsDesc,
-                            checked = stealth.blockScreenshots,
-                            onCheckedChange = { enabled ->
-                                onUpdateStealth { it.copy(blockScreenshots = enabled) }
-                            },
-                            testTag = "stealth_block_screenshots_switch"
-                        )
-                        StealthDivider()
-                        StealthSwitchRow(
-                            icon = Icons.Outlined.NotificationsOff,
-                            iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            title = strings.stealthDiscreetNotifTitle,
-                            subtitle = strings.stealthDiscreetNotifDesc,
-                            checked = stealth.discreetNotification,
-                            onCheckedChange = { enabled ->
-                                onUpdateStealth { it.copy(discreetNotification = enabled) }
-                            },
-                            testTag = "stealth_discreet_notif_switch"
-                        )
-                        StealthDivider()
-                        StealthActionRow(
-                            icon = Icons.Outlined.Security,
-                            iconBg = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            title = strings.stealthOpenNotifChannel,
-                            subtitle = strings.stealthOpenNotifChannelDesc,
-                            onClick = {
-                                val targetChannel = if (stealth.discreetNotification) {
-                                    HasuapVpnService.SILENT_CHANNEL_ID
-                                } else {
-                                    HasuapVpnService.CHANNEL_ID
+                        androidx.compose.animation.AnimatedVisibility(visible = stealth.autoDetectDrop) {
+                            Column {
+                                StealthDivider()
+                                StealthSwitchRow(
+                                    icon = Icons.Rounded.Refresh,
+                                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    title = strings.dropAutoReconnectTitle,
+                                    subtitle = strings.dropAutoReconnectDesc,
+                                    checked = stealth.autoReconnectOnDrop,
+                                    onCheckedChange = { enabled ->
+                                        onUpdateStealth { it.copy(autoReconnectOnDrop = enabled) }
+                                    },
+                                    testTag = "stealth_auto_reconnect_switch"
+                                )
+                                StealthDivider()
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = strings.dropCheckIntervalLabel,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf(15, 25, 45, 60).forEach { sec ->
+                                            FilterChip(
+                                                selected = stealth.sanitizedDropCheckIntervalSec == sec,
+                                                onClick = {
+                                                    onUpdateStealth { it.copy(dropCheckIntervalSec = sec) }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = "${sec}s",
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("stealth_drop_interval_$sec")
+                                            )
+                                        }
+                                    }
                                 }
-                                RootSystemHelper.openNotificationChannelSettings(context, targetChannel)
-                            },
-                            testTag = "stealth_open_notif_channel_row"
-                        )
+                            }
+                        }
                     }
                 }
 
@@ -459,203 +486,325 @@ internal fun AdvancedStealthSubScreen(
                     }
                 }
 
-                // 4. Root status card
+                // 4. Hide Connections — Without Root
                 item {
-                    val statusTint = when {
-                        rootStatus.granted -> semantic.pingFast
-                        rootStatus.checked -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    StealthSectionBlock(
+                        title = strings.stealthSectionHideNoRoot,
+                        badge = strings.stealthBadgeNoRoot,
+                        badgeIsRoot = false
+                    ) {
+                        StealthSwitchRow(
+                            icon = Icons.Outlined.VisibilityOff,
+                            iconBg = MaterialTheme.colorScheme.primaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            title = strings.stealthExcludeRecentsTitle,
+                            subtitle = strings.stealthExcludeRecentsDesc,
+                            checked = stealth.excludeFromRecents,
+                            onCheckedChange = { enabled ->
+                                onUpdateStealth { it.copy(excludeFromRecents = enabled) }
+                            },
+                            testTag = "stealth_exclude_recents_switch"
+                        )
+                        StealthDivider()
+                        StealthSwitchRow(
+                            icon = Icons.Outlined.ScreenshotMonitor,
+                            iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            title = strings.stealthBlockScreenshotsTitle,
+                            subtitle = strings.stealthBlockScreenshotsDesc,
+                            checked = stealth.blockScreenshots,
+                            onCheckedChange = { enabled ->
+                                onUpdateStealth { it.copy(blockScreenshots = enabled) }
+                            },
+                            testTag = "stealth_block_screenshots_switch"
+                        )
+                        StealthDivider()
+                        StealthSwitchRow(
+                            icon = Icons.Outlined.NotificationsOff,
+                            iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            title = strings.stealthDiscreetNotifTitle,
+                            subtitle = strings.stealthDiscreetNotifDesc,
+                            checked = stealth.discreetNotification,
+                            onCheckedChange = { enabled ->
+                                onUpdateStealth { it.copy(discreetNotification = enabled) }
+                            },
+                            testTag = "stealth_discreet_notif_switch"
+                        )
+                        StealthDivider()
+                        StealthActionRow(
+                            icon = Icons.Outlined.Security,
+                            iconBg = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            title = strings.stealthOpenNotifChannel,
+                            subtitle = strings.stealthOpenNotifChannelDesc,
+                            onClick = {
+                                val targetChannel = if (stealth.discreetNotification) {
+                                    HasuapVpnService.SILENT_CHANNEL_ID
+                                } else {
+                                    HasuapVpnService.CHANNEL_ID
+                                }
+                                RootSystemHelper.openNotificationChannelSettings(context, targetChannel)
+                            },
+                            testTag = "stealth_open_notif_channel_row"
+                        )
                     }
-                    val statusText = when {
-                        rootStatus.granted -> strings.stealthRootStatusGranted
-                        rootStatus.checked -> strings.stealthRootStatusDenied
-                        else -> strings.stealthRootStatusUnknown
-                    }
+                }
+
+                // 5. Collapsible Optional Root Tools
+                item {
                     Card(
                         shape = RoundedCornerShape(22.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .heightIn(min = 56.dp)
+                                .clickable { rootExpanded = !rootExpanded }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("stealth_root_expand_toggle"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             SettingsIconBadge(
-                                icon = when {
-                                    rootStatus.granted -> Icons.Rounded.CheckCircle
-                                    rootStatus.checked -> Icons.Rounded.Warning
-                                    else -> Icons.Outlined.AdminPanelSettings
+                                icon = Icons.Outlined.AdminPanelSettings,
+                                containerColor = if (rootStatus.granted) {
+                                    semantic.pingFast.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
                                 },
-                                containerColor = statusTint.copy(alpha = 0.14f),
-                                contentColor = statusTint
+                                contentColor = if (rootStatus.granted) {
+                                    semantic.pingFast
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = strings.stealthRootCardTitle,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    text = strings.stealthRootSectionHeader,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = statusText,
+                                    text = strings.stealthRootSectionHintCollapsed,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = statusTint
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            FilledTonalButton(
-                                onClick = onCheckRoot,
-                                enabled = !rootStatus.checking && !isRunningRootAction,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            Icon(
+                                imageVector = if (rootExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = strings.stealthRootSectionHeader,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (rootExpanded) {
+                    // 5a. Root status card
+                    item {
+                        val statusTint = when {
+                            rootStatus.granted -> semantic.pingFast
+                            rootStatus.checked -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val statusText = when {
+                            rootStatus.granted -> strings.stealthRootStatusGranted
+                            rootStatus.checked -> strings.stealthRootStatusDenied
+                            else -> strings.stealthRootStatusUnknown
+                        }
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            )
+                        ) {
+                            Row(
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("stealth_check_root_btn")
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (rootStatus.checking) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
+                                SettingsIconBadge(
+                                    icon = when {
+                                        rootStatus.granted -> Icons.Rounded.CheckCircle
+                                        rootStatus.checked -> Icons.Rounded.Warning
+                                        else -> Icons.Outlined.AdminPanelSettings
+                                    },
+                                    containerColor = statusTint.copy(alpha = 0.14f),
+                                    contentColor = statusTint
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (rootStatus.checked) strings.stealthRootRecheckBtn
-                                        else strings.stealthRootCheckBtn,
+                                        text = strings.stealthRootCardTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = statusTint
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onCheckRoot,
+                                    enabled = !rootStatus.checking && !isRunningRootAction,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("stealth_check_root_btn")
+                                ) {
+                                    if (rootStatus.checking) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Text(
+                                            text = if (rootStatus.checked) strings.stealthRootRecheckBtn
+                                            else strings.stealthRootCheckBtn,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5b. Hide Connections — With Root
+                    item {
+                        StealthSectionBlock(
+                            title = strings.stealthSectionHideRoot,
+                            badge = strings.stealthBadgeRoot,
+                            badgeIsRoot = true
+                        ) {
+                            StealthSwitchRow(
+                                icon = Icons.Rounded.Hub,
+                                iconBg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                                title = strings.stealthRootGlobalProxyTitle,
+                                subtitle = strings.stealthRootGlobalProxyDesc,
+                                checked = stealth.rootGlobalProxy,
+                                onCheckedChange = { enabled ->
+                                    onUpdateStealth { it.copy(rootGlobalProxy = enabled) }
+                                },
+                                testTag = "stealth_root_global_proxy_switch"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onClearRootGlobalProxy,
+                                    enabled = !isRunningRootAction,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("stealth_root_reset_proxy_btn")
+                                ) {
+                                    Text(
+                                        text = strings.stealthRootResetProxyBtn,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+
+                            StealthDivider()
+
+                            RootDualActionRow(
+                                icon = Icons.Outlined.VisibilityOff,
+                                title = strings.stealthRootHideVpnIconTitle,
+                                subtitle = strings.stealthRootHideVpnIconDesc,
+                                primaryLabel = strings.stealthRootHideBtn,
+                                secondaryLabel = strings.stealthRootShowBtn,
+                                enabled = !isRunningRootAction,
+                                highlightPrimary = rootStatus.vpnIconHidden == true,
+                                onPrimary = { onSetRootVpnIconHidden(true) },
+                                onSecondary = { onSetRootVpnIconHidden(false) },
+                                primaryTag = "stealth_root_hide_vpn_btn",
+                                secondaryTag = "stealth_root_show_vpn_btn"
+                            )
                         }
                     }
-                }
 
-                // 5. Hide Connections — With Root
-                item {
-                    StealthSectionBlock(
-                        title = strings.stealthSectionHideRoot,
-                        badge = strings.stealthBadgeRoot,
-                        badgeIsRoot = true
-                    ) {
-                        StealthSwitchRow(
-                            icon = Icons.Rounded.Hub,
-                            iconBg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                            iconTint = MaterialTheme.colorScheme.onErrorContainer,
-                            title = strings.stealthRootGlobalProxyTitle,
-                            subtitle = strings.stealthRootGlobalProxyDesc,
-                            checked = stealth.rootGlobalProxy,
-                            onCheckedChange = { enabled ->
-                                onUpdateStealth { it.copy(rootGlobalProxy = enabled) }
-                            },
-                            testTag = "stealth_root_global_proxy_switch"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    // 5c. Anti-Kill / Memory — With Root
+                    item {
+                        StealthSectionBlock(
+                            title = strings.stealthSectionMemoryRoot,
+                            badge = strings.stealthBadgeRoot,
+                            badgeIsRoot = true
                         ) {
-                            OutlinedButton(
-                                onClick = onClearRootGlobalProxy,
+                            RootDualActionRow(
+                                icon = Icons.Outlined.BatteryChargingFull,
+                                title = strings.memoryRootDozeTitle,
+                                subtitle = strings.memoryRootDozeDesc,
+                                primaryLabel = strings.memoryRootAllowBtn,
+                                secondaryLabel = strings.memoryRootResetBtn,
                                 enabled = !isRunningRootAction,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                onPrimary = { onApplyRootDozeWhitelist(true) },
+                                onSecondary = { onApplyRootDozeWhitelist(false) },
+                                primaryTag = "memory_root_doze_allow_btn",
+                                secondaryTag = "memory_root_doze_reset_btn"
+                            )
+                            StealthDivider()
+                            RootDualActionRow(
+                                icon = Icons.Outlined.AdminPanelSettings,
+                                title = strings.memoryRootBgTitle,
+                                subtitle = strings.memoryRootBgDesc,
+                                primaryLabel = strings.memoryRootAllowBtn,
+                                secondaryLabel = strings.memoryRootResetBtn,
+                                enabled = !isRunningRootAction,
+                                onPrimary = { onApplyRootBgUnrestricted(true) },
+                                onSecondary = { onApplyRootBgUnrestricted(false) },
+                                primaryTag = "memory_root_bg_allow_btn",
+                                secondaryTag = "memory_root_bg_reset_btn"
+                            )
+                            StealthDivider()
+                            StealthSwitchRow(
+                                icon = Icons.Outlined.Memory,
+                                iconBg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                                title = strings.memoryRootOomAutoTitle,
+                                subtitle = strings.memoryRootOomAutoDesc,
+                                checked = stealth.rootOomProtect,
+                                onCheckedChange = { enabled ->
+                                    onUpdateStealth { it.copy(rootOomProtect = enabled) }
+                                },
+                                testTag = "memory_root_oom_auto_switch"
+                            )
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("stealth_root_reset_proxy_btn")
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
                             ) {
-                                Text(
-                                    text = strings.stealthRootResetProxyBtn,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        StealthDivider()
-
-                        RootDualActionRow(
-                            icon = Icons.Outlined.VisibilityOff,
-                            title = strings.stealthRootHideVpnIconTitle,
-                            subtitle = strings.stealthRootHideVpnIconDesc,
-                            primaryLabel = strings.stealthRootHideBtn,
-                            secondaryLabel = strings.stealthRootShowBtn,
-                            enabled = !isRunningRootAction,
-                            highlightPrimary = rootStatus.vpnIconHidden == true,
-                            onPrimary = { onSetRootVpnIconHidden(true) },
-                            onSecondary = { onSetRootVpnIconHidden(false) },
-                            primaryTag = "stealth_root_hide_vpn_btn",
-                            secondaryTag = "stealth_root_show_vpn_btn"
-                        )
-                    }
-                }
-
-                // 6. Anti-Kill / Memory — With Root
-                item {
-                    StealthSectionBlock(
-                        title = strings.stealthSectionMemoryRoot,
-                        badge = strings.stealthBadgeRoot,
-                        badgeIsRoot = true
-                    ) {
-                        RootDualActionRow(
-                            icon = Icons.Outlined.BatteryChargingFull,
-                            title = strings.memoryRootDozeTitle,
-                            subtitle = strings.memoryRootDozeDesc,
-                            primaryLabel = strings.memoryRootAllowBtn,
-                            secondaryLabel = strings.memoryRootResetBtn,
-                            enabled = !isRunningRootAction,
-                            onPrimary = { onApplyRootDozeWhitelist(true) },
-                            onSecondary = { onApplyRootDozeWhitelist(false) },
-                            primaryTag = "memory_root_doze_allow_btn",
-                            secondaryTag = "memory_root_doze_reset_btn"
-                        )
-                        StealthDivider()
-                        RootDualActionRow(
-                            icon = Icons.Outlined.AdminPanelSettings,
-                            title = strings.memoryRootBgTitle,
-                            subtitle = strings.memoryRootBgDesc,
-                            primaryLabel = strings.memoryRootAllowBtn,
-                            secondaryLabel = strings.memoryRootResetBtn,
-                            enabled = !isRunningRootAction,
-                            onPrimary = { onApplyRootBgUnrestricted(true) },
-                            onSecondary = { onApplyRootBgUnrestricted(false) },
-                            primaryTag = "memory_root_bg_allow_btn",
-                            secondaryTag = "memory_root_bg_reset_btn"
-                        )
-                        StealthDivider()
-                        StealthSwitchRow(
-                            icon = Icons.Outlined.Memory,
-                            iconBg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                            iconTint = MaterialTheme.colorScheme.onErrorContainer,
-                            title = strings.memoryRootOomAutoTitle,
-                            subtitle = strings.memoryRootOomAutoDesc,
-                            checked = stealth.rootOomProtect,
-                            onCheckedChange = { enabled ->
-                                onUpdateStealth { it.copy(rootOomProtect = enabled) }
-                            },
-                            testTag = "memory_root_oom_auto_switch"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = onApplyRootOomNow,
-                                enabled = !isRunningRootAction,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("memory_root_oom_now_btn")
-                            ) {
-                                Text(
-                                    text = strings.memoryRootOomNowBtn,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                FilledTonalButton(
+                                    onClick = onApplyRootOomNow,
+                                    enabled = !isRunningRootAction,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("memory_root_oom_now_btn")
+                                ) {
+                                    Text(
+                                        text = strings.memoryRootOomNowBtn,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -846,7 +995,8 @@ private fun StealthSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.minimumInteractiveComponentSize()
         )
     }
 }

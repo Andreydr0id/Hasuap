@@ -24,8 +24,6 @@ object XrayCoreBridge {
     private var logThread: Thread? = null
     @Volatile
     private var cachedVersion: String? = null
-    @Volatile
-    private var activeNodeCount: Int = 0
 
     fun binaryFile(context: Context): File =
         File(context.applicationInfo.nativeLibraryDir, "libxray.so")
@@ -38,8 +36,6 @@ object XrayCoreBridge {
     fun isRunning(): Boolean = synchronized(lock) {
         process?.isAlive == true
     }
-
-    fun runningNodeCount(): Int = if (isRunning()) activeNodeCount else 0
 
     fun currentPid(): Long? = synchronized(lock) {
         val proc = process?.takeIf { it.isAlive } ?: return@synchronized null
@@ -120,7 +116,6 @@ object XrayCoreBridge {
                 .start()
 
             process = proc
-            activeNodeCount = nodeCount
 
             val readerThread = Thread({
                 runCatching {
@@ -201,7 +196,6 @@ object XrayCoreBridge {
     private fun stopLocked(quiet: Boolean) {
         val proc = process ?: return
         process = null
-        activeNodeCount = 0
         runCatching { proc.destroy() }
         val exited = runCatching { proc.waitFor(450L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
         if (!exited) {

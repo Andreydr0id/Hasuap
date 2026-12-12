@@ -1,6 +1,8 @@
 package com.example.model
 
 import androidx.annotation.Keep
+import com.example.core.ServiceReachabilityChecker
+import com.example.core.ServiceTarget
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.DocumentSnapshot
@@ -486,10 +488,32 @@ data class AutoSelectConfig(
     val autoProbeOnConnect: Boolean = true,
     val interruptConnectionsOnSwitch: Boolean = false,
     val preferredRegions: String = "",
-    val excludeNameKeywords: String = ""
+    val excludeNameKeywords: String = "",
+    val targetServiceId: String = "",
+    val targetServiceUrl: String = ""
 ) {
     fun preferredTokens(): List<String> = parseKeywords(preferredRegions)
     fun excludedTokens(): List<String> = parseKeywords(excludeNameKeywords)
+
+    fun hasTargetService(): Boolean =
+        targetServiceId.isNotBlank() || targetServiceUrl.isNotBlank()
+
+    fun resolveTargetService(customServiceTiles: List<CustomServiceTile> = emptyList()): ServiceTarget? {
+        val cleanId = targetServiceId.trim()
+        val cleanUrl = targetServiceUrl.trim()
+        if (cleanId.isEmpty() && cleanUrl.isEmpty()) return null
+        if (cleanId == ServiceReachabilityChecker.CUSTOM_TARGET_ID || (cleanId.isEmpty() && cleanUrl.isNotEmpty())) {
+            return ServiceReachabilityChecker.buildCustomTarget(cleanUrl)
+        }
+        return ServiceReachabilityChecker.targets.firstOrNull { it.id == cleanId }
+            ?: customServiceTiles.mapNotNull { it.toServiceTarget() }.firstOrNull { it.id == cleanId }
+            ?: cleanUrl.takeIf { it.isNotBlank() }?.let { ServiceReachabilityChecker.buildCustomTarget(it) }
+    }
+
+    fun targetCacheKey(customServiceTiles: List<CustomServiceTile> = emptyList()): String? {
+        val resolved = resolveTargetService(customServiceTiles) ?: return null
+        return "${resolved.id}:${resolved.url}"
+    }
 
     fun toMap(): Map<String, Any> = mapOf(
         "preferFavorites" to preferFavorites,
@@ -499,7 +523,9 @@ data class AutoSelectConfig(
         "autoProbeOnConnect" to autoProbeOnConnect,
         "interruptConnectionsOnSwitch" to interruptConnectionsOnSwitch,
         "preferredRegions" to preferredRegions.trim().take(240),
-        "excludeNameKeywords" to excludeNameKeywords.trim().take(240)
+        "excludeNameKeywords" to excludeNameKeywords.trim().take(240),
+        "targetServiceId" to targetServiceId.trim().take(80),
+        "targetServiceUrl" to targetServiceUrl.trim().take(320)
     )
 
     companion object {
@@ -520,7 +546,9 @@ data class AutoSelectConfig(
                 autoProbeOnConnect = map["autoProbeOnConnect"] as? Boolean ?: true,
                 interruptConnectionsOnSwitch = map["interruptConnectionsOnSwitch"] as? Boolean ?: false,
                 preferredRegions = (map["preferredRegions"] as? String ?: "").take(240),
-                excludeNameKeywords = (map["excludeNameKeywords"] as? String ?: "").take(240)
+                excludeNameKeywords = (map["excludeNameKeywords"] as? String ?: "").take(240),
+                targetServiceId = (map["targetServiceId"] as? String ?: "").trim().take(80),
+                targetServiceUrl = (map["targetServiceUrl"] as? String ?: "").trim().take(320)
             )
         }
     }

@@ -7,6 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -31,12 +35,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -58,6 +64,7 @@ class HasuapVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private val connectGeneration = AtomicLong(0L)
     private val tunLock = Any()
+    private val netLock = Any()
 
     @Volatile
     private var platformInterface: AndroidPlatformInterface? = null
@@ -70,7 +77,26 @@ class HasuapVpnService : VpnService() {
     @Volatile
     private var ruleSetSyncJob: Job? = null
     @Volatile
+    private var watchdogJob: Job? = null
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
+
+    private val watchdogTrigger = Channel<Unit>(Channel.CONFLATED)
+    private val dropEvaluator = ConnectionDropEvaluator()
+    private val activePhysicalNetworks = HashSet<String>()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var physicalNetworkUp: Boolean = true
+
+    @Volatile
+    private var connectedAtMs: Long = 0L
+
+    @Volatile
+    private var lastSecondRxBytes: Long = 0L
+
+    @Volatile
+    private var lastMixedReady: Boolean = false
 
     @Volatile
     private var currentNodeName: String = "Auto"
@@ -106,6 +132,18 @@ class HasuapVpnService : VpnService() {
     private var currentRootOomProtect: Boolean = false
 
     @Volatile
+    private var currentAutoDetectDrop: Boolean = true
+
+    @Volatile
+    private var currentAutoReconnectOnDrop: Boolean = true
+
+    @Volatile
+    private var currentDropCheckIntervalSec: Int = StealthKeepAliveConfig.DEFAULT_DROP_CHECK_SEC
+
+    @Volatile
+    private var currentProbeEndpoint: String = DEFAULT_PROBE_ENDPOINT
+
+    @Volatile
     private var appliedRootGlobalProxy: Boolean = false
 
     @Volatile
@@ -113,6 +151,9 @@ class HasuapVpnService : VpnService() {
 
     @Volatile
     private var lastFallbackConfigJson: String = ""
+
+    @Volatile
+    private var lastSplitMode: SplitTunnelMode = SplitTunnelMode.ALL
 
     @Volatile
     private var lastRuleSetSpecs: List<Pair<String, String>> = emptyList()
@@ -129,6 +170,7 @@ class HasuapVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannels()
+        registerPhysicalNetworkMonitor()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -153,14 +195,23 @@ class HasuapVpnService : VpnService() {
                 val memLimit = intent.getBooleanExtra(EXTRA_MEMORY_LIMIT, currentMemoryLimit)
                 val rootProxy = intent.getBooleanExtra(EXTRA_ROOT_GLOBAL_PROXY, currentRootGlobalProxy)
                 val rootOom = intent.getBooleanExtra(EXTRA_ROOT_OOM_PROTECT, currentRootOomProtect)
+                val autoDetect = intent.getBooleanExtra(EXTRA_AUTO_DETECT_DROP, currentAutoDetectDrop)
+                val autoReconnect = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT_ON_DROP, currentAutoReconnectOnDrop)
+                val dropSec = intent.getIntExtra(EXTRA_DROP_CHECK_INTERVAL_SEC, currentDropCheckIntervalSec)
+                    .coerceIn(StealthKeepAliveConfig.MIN_DROP_CHECK_SEC, StealthKeepAliveConfig.MAX_DROP_CHECK_SEC)
 
                 val prevRootProxy = currentRootGlobalProxy
+                val watchdogConfigChanged = currentAutoDetectDrop != autoDetect ||
+                    currentDropCheckIntervalSec != dropSec
                 currentDiscreetNotification = discreet
                 currentHoldWakeLock = holdWl
                 currentKeepAliveOnSwipe = keepSwipe
                 currentMemoryLimit = memLimit
                 currentRootGlobalProxy = rootProxy
                 currentRootOomProtect = rootOom
+                currentAutoDetectDrop = autoDetect
+                currentAutoReconnectOnDrop = autoReconnect
+                currentDropCheckIntervalSec = dropSec
 
                 SingBoxCoreBridge.applyMemoryLimit(memLimit)
                 if (_connectionState.value == ConnectionState.CONNECTED ||
@@ -170,6 +221,15 @@ class HasuapVpnService : VpnService() {
                     ensureNotificationChannels()
                     promoteToForeground(currentNodeName, _coreStatus.value)
                     if (_connectionState.value == ConnectionState.CONNECTED) {
+                        if (watchdogConfigChanged) {
+                            if (autoDetect) {
+                                startWatchdogLoop(connectGeneration.get())
+                            } else {
+                                watchdogJob?.cancel()
+                                watchdogJob = null
+                                _healthState.value = TunnelHealthState.IDLE
+                            }
+                        }
                         serviceScope.launch {
                             if (rootProxy && !prevRootProxy && currentTunnelMode == TunnelMode.PROXY) {
                                 val res = RootSystemHelper.applyGlobalHttpProxyBlocking(currentMixedPort)
@@ -220,8 +280,14 @@ class HasuapVpnService : VpnService() {
                 val memoryLimit = intent.getBooleanExtra(EXTRA_MEMORY_LIMIT, true)
                 val rootGlobalProxy = intent.getBooleanExtra(EXTRA_ROOT_GLOBAL_PROXY, false)
                 val rootOomProtect = intent.getBooleanExtra(EXTRA_ROOT_OOM_PROTECT, false)
+                val autoDetectDrop = intent.getBooleanExtra(EXTRA_AUTO_DETECT_DROP, true)
+                val autoReconnectOnDrop = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT_ON_DROP, true)
+                val dropIntervalSec = intent.getIntExtra(EXTRA_DROP_CHECK_INTERVAL_SEC, StealthKeepAliveConfig.DEFAULT_DROP_CHECK_SEC)
+                    .coerceIn(StealthKeepAliveConfig.MIN_DROP_CHECK_SEC, StealthKeepAliveConfig.MAX_DROP_CHECK_SEC)
+                val probeEndpoint = intent.getStringExtra(EXTRA_PROBE_ENDPOINT).orEmpty()
+                    .trim()
+                    .ifBlank { DEFAULT_PROBE_ENDPOINT }
 
-                val modeChanged = currentTunnelMode != tunnelMode
                 currentNodeName = nodeName
                 currentMtu = mtu
                 currentTunnelMode = tunnelMode
@@ -233,9 +299,14 @@ class HasuapVpnService : VpnService() {
                 currentMemoryLimit = memoryLimit
                 currentRootGlobalProxy = rootGlobalProxy
                 currentRootOomProtect = rootOomProtect
+                currentAutoDetectDrop = autoDetectDrop
+                currentAutoReconnectOnDrop = autoReconnectOnDrop
+                currentDropCheckIntervalSec = dropIntervalSec
+                currentProbeEndpoint = probeEndpoint
 
                 lastConfigJson = configJson
                 lastFallbackConfigJson = fallbackJson
+                lastSplitMode = splitMode
                 lastRuleSetSpecs = ruleSetSpecs
                 lastXrayConfigJson = xrayConfigJson
                 lastXrayReadyPort = xrayReadyPort
@@ -247,6 +318,7 @@ class HasuapVpnService : VpnService() {
                 _coreStatus.value = engineStatus
                 _activeTunnelMode.value = tunnelMode
                 _activeMixedPort.value = mixedPort
+                _healthState.value = TunnelHealthState.IDLE
                 _lastError.value = null
                 _connectionState.value = ConnectionState.CONNECTING
                 _activeNodeLabel.value = nodeName
@@ -383,6 +455,8 @@ class HasuapVpnService : VpnService() {
         val previousJob = tunnelJob
         ruleSetSyncJob?.cancel()
         ruleSetSyncJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
 
         tunnelJob = serviceScope.launch {
             previousJob?.join()
@@ -510,10 +584,14 @@ class HasuapVpnService : VpnService() {
 
             startResult.onSuccess {
                 val mixedReady = (tunnelMode == TunnelMode.PROXY) || !usedFallback
+                lastMixedReady = mixedReady
+                connectedAtMs = System.currentTimeMillis()
+                dropEvaluator.resetSession()
                 _mixedProxyActive.value = mixedReady
                 _activeTunnelMode.value = tunnelMode
                 _activeMixedPort.value = mixedPort
                 _connectionState.value = ConnectionState.CONNECTED
+                _healthState.value = if (currentAutoDetectDrop) TunnelHealthState.HEALTHY else TunnelHealthState.IDLE
                 _lastError.value = null
                 HasuapQuickSettingsTileService.requestTileUpdate(applicationContext)
 
@@ -543,6 +621,9 @@ class HasuapVpnService : VpnService() {
                 if (statsJob == null || statsJob?.isActive != true) {
                     startTrafficPolling()
                 }
+                if (currentAutoDetectDrop) {
+                    startWatchdogLoop(gen)
+                }
                 if (ruleSetSpecs.isNotEmpty()) {
                     scheduleBackgroundRuleSetSync(ruleSetSpecs, useLocalProxy = mixedReady)
                 }
@@ -551,6 +632,255 @@ class HasuapVpnService : VpnService() {
                 failTunnel(msg, gen)
             }
         }
+    }
+
+    private fun hasActivePhysicalInternet(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val networks = cm.allNetworks
+        return networks.any { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@any false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+    }
+
+    private fun registerPhysicalNetworkMonitor() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        physicalNetworkUp = runCatching { hasActivePhysicalInternet() }.getOrDefault(true)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val becameOnlineOrSwitched = synchronized(netLock) {
+                    val key = network.toString()
+                    val wasEmpty = activePhysicalNetworks.isEmpty()
+                    val isNew = activePhysicalNetworks.add(key)
+                    physicalNetworkUp = true
+                    wasEmpty || isNew
+                }
+                if (becameOnlineOrSwitched &&
+                    _connectionState.value == ConnectionState.CONNECTED &&
+                    currentAutoDetectDrop &&
+                    (System.currentTimeMillis() - connectedAtMs) > 2_000L
+                ) {
+                    LiveLogBuffer.d("Watchdog", "Physical network changed/restored — resetting core sockets")
+                    serviceScope.launch {
+                        SingBoxCoreBridge.resetNetwork()
+                        delay(1_200L)
+                        watchdogTrigger.trySend(Unit)
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                val nowOffline = synchronized(netLock) {
+                    activePhysicalNetworks.remove(network.toString())
+                    val hasOther = activePhysicalNetworks.isNotEmpty() ||
+                        runCatching { hasActivePhysicalInternet() }.getOrDefault(false)
+                    physicalNetworkUp = hasOther
+                    !hasOther
+                }
+                if (nowOffline && _connectionState.value == ConnectionState.CONNECTED && currentAutoDetectDrop) {
+                    LiveLogBuffer.w("Watchdog", "Physical network lost — waiting for connectivity")
+                    _healthState.value = TunnelHealthState.IDLE
+                }
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(req, callback)
+            networkCallback = callback
+        }
+    }
+
+    private fun unregisterPhysicalNetworkMonitor() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    private fun startWatchdogLoop(gen: Long) {
+        watchdogJob?.cancel()
+        if (!currentAutoDetectDrop) {
+            _healthState.value = TunnelHealthState.IDLE
+            return
+        }
+        // Drain any stale trigger before starting
+        while (watchdogTrigger.tryReceive().isSuccess) Unit
+
+        watchdogJob = serviceScope.launch {
+            while (isActive &&
+                gen == connectGeneration.get() &&
+                _connectionState.value == ConnectionState.CONNECTED &&
+                currentAutoDetectDrop
+            ) {
+                val intervalMs = currentDropCheckIntervalSec
+                    .coerceIn(StealthKeepAliveConfig.MIN_DROP_CHECK_SEC, StealthKeepAliveConfig.MAX_DROP_CHECK_SEC) * 1000L
+                withTimeoutOrNull(intervalMs) {
+                    watchdogTrigger.receive()
+                }
+                if (!isActive ||
+                    gen != connectGeneration.get() ||
+                    _connectionState.value != ConnectionState.CONNECTED ||
+                    !currentAutoDetectDrop
+                ) {
+                    break
+                }
+
+                val xrayDead = _xrayActive.value && !XrayCoreBridge.isRunning()
+                val tunDead = currentTunnelMode == TunnelMode.TUN && synchronized(tunLock) {
+                    tunInterface?.fileDescriptor?.valid() != true
+                }
+                val coreDead = xrayDead || tunDead
+                val deadReason = when {
+                    xrayDead -> "Xray-core process exited unexpectedly"
+                    tunDead -> "VPN TUN interface closed"
+                    else -> ""
+                }
+
+                val online = synchronized(netLock) { physicalNetworkUp } ||
+                    runCatching { hasActivePhysicalInternet() }.getOrDefault(true)
+                val now = System.currentTimeMillis()
+                val preAction = dropEvaluator.evaluatePreProbe(
+                    connectedAtMs = connectedAtMs,
+                    nowMs = now,
+                    coreDead = coreDead,
+                    physicalNetworkAvailable = online,
+                    recentRxBytesPerSec = lastSecondRxBytes
+                )
+                when (preAction) {
+                    WatchdogAction.SKIP_OFFLINE -> {
+                        _healthState.value = TunnelHealthState.IDLE
+                        continue
+                    }
+                    WatchdogAction.SKIP_WARMUP -> continue
+                    WatchdogAction.HEALTHY_RESET -> {
+                        _healthState.value = TunnelHealthState.HEALTHY
+                        continue
+                    }
+                    WatchdogAction.DECLARE_DROP -> {
+                        handleDropDetected(gen, deadReason)
+                        break
+                    }
+                    WatchdogAction.SUSPECT_RESET_NETWORK -> Unit
+                    null -> {
+                        if (!lastMixedReady) {
+                            _healthState.value = TunnelHealthState.HEALTHY
+                            continue
+                        }
+                        _healthState.value = TunnelHealthState.CHECKING
+                        val probeOk = probeTunnelHealth(currentProbeEndpoint, currentMixedPort)
+                        if (!isActive || gen != connectGeneration.get() || _connectionState.value != ConnectionState.CONNECTED) {
+                            break
+                        }
+                        when (dropEvaluator.evaluateProbeOutcome(probeOk)) {
+                            WatchdogAction.HEALTHY_RESET -> {
+                                _healthState.value = TunnelHealthState.HEALTHY
+                            }
+                            WatchdogAction.SUSPECT_RESET_NETWORK -> {
+                                _healthState.value = TunnelHealthState.SUSPECT
+                                LiveLogBuffer.w("Watchdog", "Tunnel probe missed — resetting core sockets and re-verifying")
+                                SingBoxCoreBridge.resetNetwork()
+                                delay(2_000L)
+                                if (!isActive || gen != connectGeneration.get() || _connectionState.value != ConnectionState.CONNECTED) {
+                                    break
+                                }
+                                val retryOk = probeTunnelHealth(currentProbeEndpoint, currentMixedPort)
+                                when (dropEvaluator.evaluateProbeOutcome(retryOk)) {
+                                    WatchdogAction.HEALTHY_RESET -> {
+                                        _healthState.value = TunnelHealthState.HEALTHY
+                                    }
+                                    else -> {
+                                        handleDropDetected(gen, "Tunnel health probe timed out")
+                                        break
+                                    }
+                                }
+                            }
+                            else -> {
+                                handleDropDetected(gen, "Tunnel health probe failed")
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun handleDropDetected(gen: Long, reason: String) {
+        if (gen != connectGeneration.get() || _connectionState.value != ConnectionState.CONNECTED) return
+        val now = System.currentTimeMillis()
+        val willReconnect = currentAutoReconnectOnDrop
+        _healthState.value = if (willReconnect) TunnelHealthState.RECOVERING else TunnelHealthState.DROPPED
+        LiveLogBuffer.w("Watchdog", "Connection drop detected: $reason")
+        _dropEvent.value = TunnelDropEvent(
+            id = dropSequence.incrementAndGet(),
+            reason = reason,
+            timestampMs = now
+        )
+
+        if (!willReconnect) return
+        if (!dropEvaluator.canTriggerAutoReconnect(now)) {
+            LiveLogBuffer.d("Watchdog", "Auto-reconnect cooldown active (${dropEvaluator.currentCooldownMs() / 1000}s)")
+            return
+        }
+        dropEvaluator.recordAutoReconnect(now)
+
+        // Allow an active ViewModel (if alive in process) 1.8s to re-probe & pick the best node
+        delay(1_800L)
+        if (gen == connectGeneration.get() &&
+            _connectionState.value == ConnectionState.CONNECTED &&
+            lastConfigJson.isNotBlank()
+        ) {
+            LiveLogBuffer.i("Watchdog", "Self-recovering tunnel directly in background service")
+            startTunnelAsync(
+                nodeName = currentNodeName,
+                configJson = lastConfigJson,
+                fallbackConfigJson = lastFallbackConfigJson,
+                mtu = currentMtu,
+                splitMode = lastSplitMode,
+                ruleSetSpecs = lastRuleSetSpecs,
+                xrayConfigJson = lastXrayConfigJson,
+                xrayReadyPort = lastXrayReadyPort,
+                xrayNodeCount = lastXrayNodeCount,
+                tunnelMode = currentTunnelMode,
+                mixedPort = currentMixedPort,
+                forceFreshCore = true
+            )
+        }
+    }
+
+    private suspend fun probeTunnelHealth(primaryEndpoint: String, mixedPort: Int): Boolean {
+        val candidates = listOf(primaryEndpoint, DEFAULT_FALLBACK_PROBE_ENDPOINT)
+            .map { it.trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .distinct()
+        for (target in candidates) {
+            val ok = withTimeoutOrNull(6_000L) {
+                runCatching {
+                    val url = URL(target)
+                    val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort))
+                    val conn = (url.openConnection(proxy) as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 4_500
+                        readTimeout = 4_500
+                        instanceFollowRedirects = false
+                        useCaches = false
+                        setRequestProperty("Connection", "close")
+                        setRequestProperty("User-Agent", "Hasuap-Watchdog/1.0")
+                    }
+                    try {
+                        conn.responseCode in 200..399
+                    } finally {
+                        runCatching { conn.disconnect() }
+                    }
+                }.getOrDefault(false)
+            } ?: false
+            if (ok) return true
+        }
+        return false
     }
 
     /**
@@ -637,10 +967,14 @@ class HasuapVpnService : VpnService() {
     private fun failTunnel(reason: String, gen: Long) {
         if (gen != connectGeneration.get()) return
         LiveLogBuffer.e("VpnService", "Tunnel failed: $reason")
+        watchdogJob?.cancel()
+        watchdogJob = null
         ruleSetSyncJob?.cancel()
         ruleSetSyncJob = null
         statsJob?.cancel()
         statsJob = null
+        lastSecondRxBytes = 0L
+        _healthState.value = TunnelHealthState.IDLE
         releaseWakeLock()
         if (appliedRootGlobalProxy) {
             RootSystemHelper.clearGlobalHttpProxyBlocking()
@@ -658,6 +992,8 @@ class HasuapVpnService : VpnService() {
     private fun stopTunnelAsync() {
         val stopGen = connectGeneration.incrementAndGet()
         val previousJob = tunnelJob
+        watchdogJob?.cancel()
+        watchdogJob = null
         ruleSetSyncJob?.cancel()
         ruleSetSyncJob = null
         tunnelJob = serviceScope.launch {
@@ -665,6 +1001,9 @@ class HasuapVpnService : VpnService() {
             runCatching { previousJob?.join() }
             statsJob?.cancel()
             statsJob = null
+            lastSecondRxBytes = 0L
+            dropEvaluator.resetAll()
+            _healthState.value = TunnelHealthState.IDLE
             releaseWakeLock()
             if (appliedRootGlobalProxy) {
                 RootSystemHelper.clearGlobalHttpProxyBlocking()
@@ -720,6 +1059,7 @@ class HasuapVpnService : VpnService() {
 
                 rxHist.removeFirst(); rxHist.addLast(dRx)
                 txHist.removeFirst(); txHist.addLast(dTx)
+                lastSecondRxBytes = dRx
 
                 _traffic.value = TrafficSnapshot(
                     rxBytesTotal = (nowRx - baseRx).coerceAtLeast(0L),
@@ -752,9 +1092,12 @@ class HasuapVpnService : VpnService() {
 
     override fun onDestroy() {
         connectGeneration.incrementAndGet()
+        unregisterPhysicalNetworkMonitor()
+        watchdogJob?.cancel()
         ruleSetSyncJob?.cancel()
         statsJob?.cancel()
         tunnelJob?.cancel()
+        _healthState.value = TunnelHealthState.IDLE
         releaseWakeLock()
         val cleanupThread = Thread({
             if (appliedRootGlobalProxy) {
@@ -864,6 +1207,8 @@ class HasuapVpnService : VpnService() {
         const val SILENT_CHANNEL_ID = "hasuap_vpn_silent_channel"
         private const val NOTIFICATION_ID = 4102
         private const val MAX_RULESET_BYTES = 16L * 1024L * 1024L
+        private const val DEFAULT_PROBE_ENDPOINT = "https://www.gstatic.com/generate_204"
+        private const val DEFAULT_FALLBACK_PROBE_ENDPOINT = "https://cp.cloudflare.com/generate_204"
 
         const val ACTION_CONNECT = "com.example.vpn.ACTION_CONNECT"
         const val ACTION_DISCONNECT = "com.example.vpn.ACTION_DISCONNECT"
@@ -891,9 +1236,20 @@ class HasuapVpnService : VpnService() {
         const val EXTRA_MEMORY_LIMIT = "extra_memory_limit"
         const val EXTRA_ROOT_GLOBAL_PROXY = "extra_root_global_proxy"
         const val EXTRA_ROOT_OOM_PROTECT = "extra_root_oom_protect"
+        const val EXTRA_AUTO_DETECT_DROP = "extra_auto_detect_drop"
+        const val EXTRA_AUTO_RECONNECT_ON_DROP = "extra_auto_reconnect_on_drop"
+        const val EXTRA_DROP_CHECK_INTERVAL_SEC = "extra_drop_check_interval_sec"
+        const val EXTRA_PROBE_ENDPOINT = "extra_probe_endpoint"
 
         private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
         val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+        private val _healthState = MutableStateFlow(TunnelHealthState.IDLE)
+        val healthState: StateFlow<TunnelHealthState> = _healthState.asStateFlow()
+
+        private val _dropEvent = MutableStateFlow(TunnelDropEvent())
+        val dropEvent: StateFlow<TunnelDropEvent> = _dropEvent.asStateFlow()
+        private val dropSequence = AtomicLong(0L)
 
         private val _coreStatus = MutableStateFlow(SingBoxCoreBridge.detectStatus())
         val coreStatus: StateFlow<CoreEngineStatus> = _coreStatus.asStateFlow()
@@ -974,7 +1330,8 @@ class HasuapVpnService : VpnService() {
             xrayConfigJson: String = "",
             xrayReadyPort: Int = 0,
             xrayNodeCount: Int = 0,
-            stealth: StealthKeepAliveConfig = StealthKeepAliveConfig()
+            stealth: StealthKeepAliveConfig = StealthKeepAliveConfig(),
+            probeEndpoint: String = DEFAULT_PROBE_ENDPOINT
         ) {
             val configDir = File(context.applicationContext.filesDir, "sing-box").apply { mkdirs() }
             val activeFile = File(configDir, "active_config.json")
@@ -1025,6 +1382,10 @@ class HasuapVpnService : VpnService() {
                 putExtra(EXTRA_MEMORY_LIMIT, stealth.coreMemoryLimit)
                 putExtra(EXTRA_ROOT_GLOBAL_PROXY, stealth.rootGlobalProxy)
                 putExtra(EXTRA_ROOT_OOM_PROTECT, stealth.rootOomProtect)
+                putExtra(EXTRA_AUTO_DETECT_DROP, stealth.autoDetectDrop)
+                putExtra(EXTRA_AUTO_RECONNECT_ON_DROP, stealth.autoReconnectOnDrop)
+                putExtra(EXTRA_DROP_CHECK_INTERVAL_SEC, stealth.sanitizedDropCheckIntervalSec)
+                putExtra(EXTRA_PROBE_ENDPOINT, probeEndpoint)
                 if (ruleSetDownloads.isNotEmpty()) {
                     putStringArrayListExtra(
                         EXTRA_RULESET_SPECS,
@@ -1060,6 +1421,9 @@ class HasuapVpnService : VpnService() {
                 putExtra(EXTRA_MEMORY_LIMIT, stealth.coreMemoryLimit)
                 putExtra(EXTRA_ROOT_GLOBAL_PROXY, stealth.rootGlobalProxy)
                 putExtra(EXTRA_ROOT_OOM_PROTECT, stealth.rootOomProtect)
+                putExtra(EXTRA_AUTO_DETECT_DROP, stealth.autoDetectDrop)
+                putExtra(EXTRA_AUTO_RECONNECT_ON_DROP, stealth.autoReconnectOnDrop)
+                putExtra(EXTRA_DROP_CHECK_INTERVAL_SEC, stealth.sanitizedDropCheckIntervalSec)
             }
             runCatching { context.startService(intent) }
         }

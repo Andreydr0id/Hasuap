@@ -19,6 +19,7 @@ import com.example.data.CloudVaultMirror
 import com.example.data.LocalFirstSyncRepository
 import com.example.data.LocalVaultRepository
 import com.example.data.LocalVaultSnapshot
+import com.example.data.PreferencesRepository
 import com.example.model.AutoSelectConfig
 import com.example.model.CustomQuickActionType
 import com.example.model.CustomQuickTile
@@ -41,7 +42,9 @@ import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.model.WarpConfig
 import com.example.model.WarpMode
+import com.example.vpn.ConnectionDropEvaluator
 import com.example.vpn.SingBoxCoreBridge
+import com.example.vpn.WatchdogAction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -543,7 +546,7 @@ class HasuapCoreTest {
     }
 
     @Test
-    fun `LocalVaultRepository recovers safely from corrupted JSON and skips invalid array items`() = runBlocking {
+    fun `LocalVaultRepository recovers safely from corrupted JSON and skips invalid array items`(): Unit = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
         val vaultFile = File(ctx.filesDir, "hasuap_local_vault.json")
 
@@ -1132,7 +1135,7 @@ class HasuapCoreTest {
     }
 
     @Test
-    fun localVaultRepository_setLowPriorityAndFavoriteAreMutuallyExclusiveAndPersistent() = runBlocking {
+    fun localVaultRepository_setLowPriorityAndFavoriteAreMutuallyExclusiveAndPersistent(): Unit = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
         val vaultFile = File(ctx.filesDir, "hasuap_local_vault.json")
         vaultFile.delete()
@@ -1295,6 +1298,172 @@ class HasuapCoreTest {
         } finally {
             scope.cancel()
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun connectionDropEvaluator_handlesWarmupOfflineResetsBackoffAndCoreCrash() {
+        val eval = ConnectionDropEvaluator(
+            warmupMs = 8_000L,
+            maxConsecutiveFailures = 2,
+            baseReconnectCooldownMs = 15_000L,
+            maxReconnectCooldownMs = 120_000L
+        )
+
+        // Warmup suppresses probing right after connecting
+        assertEquals(
+            WatchdogAction.SKIP_WARMUP,
+            eval.evaluatePreProbe(
+                connectedAtMs = 10_000L,
+                nowMs = 13_000L,
+                coreDead = false,
+                physicalNetworkAvailable = true,
+                recentRxBytesPerSec = 0L
+            )
+        )
+
+        // Offline skips without counting as drop
+        assertEquals(
+            WatchdogAction.SKIP_OFFLINE,
+            eval.evaluatePreProbe(
+                connectedAtMs = 10_000L,
+                nowMs = 25_000L,
+                coreDead = false,
+                physicalNetworkAvailable = false,
+                recentRxBytesPerSec = 0L
+            )
+        )
+        assertEquals(0, eval.consecutiveFailures)
+
+        // Active traffic counts as healthy and resets failures
+        assertEquals(WatchdogAction.SUSPECT_RESET_NETWORK, eval.evaluateProbeOutcome(false))
+        assertEquals(1, eval.consecutiveFailures)
+        assertEquals(
+            WatchdogAction.HEALTHY_RESET,
+            eval.evaluatePreProbe(
+                connectedAtMs = 10_000L,
+                nowMs = 26_000L,
+                coreDead = false,
+                physicalNetworkAvailable = true,
+                recentRxBytesPerSec = 8_192L
+            )
+        )
+        assertEquals(0, eval.consecutiveFailures)
+
+        // Two consecutive missed probes declare a drop
+        assertEquals(WatchdogAction.SUSPECT_RESET_NETWORK, eval.evaluateProbeOutcome(false))
+        assertEquals(WatchdogAction.DECLARE_DROP, eval.evaluateProbeOutcome(false))
+
+        // Cooldown + exponential backoff
+        assertTrue(eval.canTriggerAutoReconnect(30_000L))
+        eval.recordAutoReconnect(30_000L)
+        assertFalse(eval.canTriggerAutoReconnect(40_000L))
+        assertTrue(eval.canTriggerAutoReconnect(45_000L))
+        eval.recordAutoReconnect(45_000L)
+        assertEquals(30_000L, eval.currentCooldownMs())
+        assertFalse(eval.canTriggerAutoReconnect(65_000L))
+        assertTrue(eval.canTriggerAutoReconnect(75_000L))
+
+        // Core death declares drop immediately even during warmup
+        assertEquals(
+            WatchdogAction.DECLARE_DROP,
+            eval.evaluatePreProbe(
+                connectedAtMs = 100_000L,
+                nowMs = 101_000L,
+                coreDead = true,
+                physicalNetworkAvailable = true,
+                recentRxBytesPerSec = 0L
+            )
+        )
+    }
+
+    @Test
+    fun autoPingScheduleHelper_defaultsTo5MinutesAndComputesRemainingDelay() {
+        assertEquals(
+            300_000L,
+            ConnectionDropEvaluator.computeNextPingDelayMs(
+                intervalMinutes = 5,
+                lastCompletedAtMs = 1_000_000L,
+                nowMs = 1_000_000L
+            )
+        )
+        assertEquals(
+            180_000L,
+            ConnectionDropEvaluator.computeNextPingDelayMs(
+                intervalMinutes = 5,
+                lastCompletedAtMs = 1_000_000L,
+                nowMs = 1_120_000L
+            )
+        )
+        assertEquals(
+            5_000L,
+            ConnectionDropEvaluator.computeNextPingDelayMs(
+                intervalMinutes = 5,
+                lastCompletedAtMs = 1_000_000L,
+                nowMs = 1_400_000L
+            )
+        )
+        // Clamping out-of-range minutes (0 -> 1 min, 9999 -> 1440 min)
+        assertEquals(
+            60_000L,
+            ConnectionDropEvaluator.computeNextPingDelayMs(
+                intervalMinutes = 0,
+                lastCompletedAtMs = 0L,
+                nowMs = 1_000L
+            )
+        )
+        assertEquals(
+            1440L * 60_000L,
+            ConnectionDropEvaluator.computeNextPingDelayMs(
+                intervalMinutes = 9999,
+                lastCompletedAtMs = 0L,
+                nowMs = 1_000L
+            )
+        )
+    }
+
+    @Test
+    fun preferencesRepository_persistsAndClampsDropDetectionAndAutoPingPrefs() = runBlocking<Unit> {
+        val ctx = RuntimeEnvironment.getApplication()
+        val prefsRepo = PreferencesRepository(ctx)
+
+        val initial = prefsRepo.prefs.first()
+        assertTrue(initial.pingAutoRefreshEnabled)
+        assertEquals(5, initial.pingAutoRefreshMinutes)
+        assertTrue(initial.stealth.autoDetectDrop)
+        assertTrue(initial.stealth.autoReconnectOnDrop)
+        assertEquals(25, initial.stealth.dropCheckIntervalSec)
+
+        prefsRepo.setPingAutoRefresh(enabled = false, minutes = 0)
+        var updated = prefsRepo.prefs.first()
+        assertFalse(updated.pingAutoRefreshEnabled)
+        assertEquals(1, updated.pingAutoRefreshMinutes)
+
+        prefsRepo.setPingAutoRefresh(enabled = true, minutes = 9999)
+        updated = prefsRepo.prefs.first()
+        assertTrue(updated.pingAutoRefreshEnabled)
+        assertEquals(1440, updated.pingAutoRefreshMinutes)
+
+        prefsRepo.updateStealth {
+            it.copy(
+                autoDetectDrop = false,
+                autoReconnectOnDrop = false,
+                dropCheckIntervalSec = 3
+            )
+        }
+        updated = prefsRepo.prefs.first()
+        assertFalse(updated.stealth.autoDetectDrop)
+        assertFalse(updated.stealth.autoReconnectOnDrop)
+        assertEquals(10, updated.stealth.dropCheckIntervalSec)
+
+        // Restore sensible defaults so other tests remain unaffected
+        prefsRepo.setPingAutoRefresh(enabled = true, minutes = 5)
+        prefsRepo.updateStealth {
+            it.copy(
+                autoDetectDrop = true,
+                autoReconnectOnDrop = true,
+                dropCheckIntervalSec = 25
+            )
         }
     }
 }

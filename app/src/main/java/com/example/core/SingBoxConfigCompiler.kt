@@ -64,7 +64,8 @@ object SingBoxConfigCompiler {
         mixedPort: Int = LOCAL_MIXED_PORT,
         overrideTunStack: String? = null,
         xraySocksPortsByProfileId: Map<String, Int> = emptyMap(),
-        enableCacheFile: Boolean = true
+        enableCacheFile: Boolean = true,
+        verifiedServiceIds: Set<String>? = null
     ): CompiledSingBoxResult {
         val warnings = mutableListOf<String>()
         val root = JSONObject()
@@ -220,8 +221,13 @@ object SingBoxConfigCompiler {
         if (hasNodes) {
             val rulesCfg = settings.autoSelectConfig
             val validProfiles = profiles.filter { it.id in profileTagById }
-            val filteredCandidates = LatencyProber.filterAutoCandidates(validProfiles, rulesCfg)
-                .ifEmpty { validProfiles }
+            val serviceScoped = if (!verifiedServiceIds.isNullOrEmpty()) {
+                validProfiles.filter { it.id in verifiedServiceIds }.ifEmpty { validProfiles }
+            } else {
+                validProfiles
+            }
+            val filteredCandidates = LatencyProber.filterAutoCandidates(serviceScoped, rulesCfg)
+                .ifEmpty { serviceScoped }
 
             var autoPool = filteredCandidates
             val nonLowAuto = autoPool.filterNot { it.lowPriority }

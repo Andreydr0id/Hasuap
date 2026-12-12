@@ -278,7 +278,6 @@ interface AppStrings {
     val tuningPresets: String
     val tuningTls: String
     val tuningWarp: String
-    val tuningRouting: String
     val presetSubtitle: String
     val presetBalanced: String
     val presetBalancedDesc: String
@@ -327,7 +326,6 @@ interface AppStrings {
     val warpAutoRegister: String
     val warpRegistering: String
     val warpScanEndpoints: String
-    val warpScanning: String
     val warpEndpoint: String
     val warpPrivateKey: String
     val warpPeerKey: String
@@ -338,7 +336,6 @@ interface AppStrings {
     val warpMtu: String
     val warpNoiseTitle: String
     val warpNoiseDesc: String
-    val warpNoiseMode: String
     val warpNoiseCount: String
     val warpNoiseSize: String
     val warpNoiseDelay: String
@@ -361,14 +358,11 @@ interface AppStrings {
     val actionDirect: String
     val actionBlock: String
     val emptyRulesHint: String
-    val splitTunnelTitle: String
     val splitModeAll: String
     val splitModeBypass: String
     val splitModeOnly: String
     val splitSearchApps: String
-    val splitSelectedCount: String
     val splitAddPackage: String
-    val splitManageApps: String
     // Settings & Export
     val exportTitle: String
     val exportDesc: String
@@ -380,7 +374,6 @@ interface AppStrings {
     val importModeTitle: String
     val importModeMerge: String
     val importModeReplace: String
-    val diagnosticsTitle: String
     val openLiveLogs: String
     val openJsonInspector: String
     val liveLogsTitle: String
@@ -396,17 +389,20 @@ interface AppStrings {
     val jsonRules: String
     val coreNetworkTitle: String
     val urlTestUrl: String
+    val urlTestUrlHint: String
     val urlTestInterval: String
+    val urlTestIntervalHint: String
     val urlTestTolerance: String
     val dnsRemote: String
     val dnsDirect: String
     val dnsFakeIp: String
+    val coreDnsFakeIpDesc: String
+    val coreAutoSelectMovedHint: String
     val tunStack: String
     val tunMtu: String
     val ipv6Mode: String
     val openSystemVpn: String
     val openSystemVpnDesc: String
-    val appearanceTitle: String
     val languageLabel: String
     val themeLabel: String
     val themeSystem: String
@@ -414,7 +410,6 @@ interface AppStrings {
     val themeDark: String
     val dynamicColorLabel: String
     val dynamicColorDesc: String
-    val accountTitle: String
     val signOut: String
     val deleteCloudData: String
     val deleteCloudConfirmTitle: String
@@ -454,19 +449,17 @@ interface AppStrings {
     val deleteLocalConfirmBody: String
     val msgLocalCleared: String
     // Structured Settings groups & summaries
-    val settingsGroupGeneral: String
-    val settingsGroupSubscriptions: String
-    val settingsGroupNetwork: String
-    val settingsGroupData: String
-    val settingsGroupDiagnostics: String
+    val settingsSubtitle: String
     val settingsGroupAccount: String
-    val settingsGroupAbout: String
+    val settingsGroupProfileData: String
+    val settingsGroupConnection: String
+    val settingsGroupRoutingSystem: String
+    val settingsGroupAppearance: String
+    val settingsGroupDiagnosticsAbout: String
     val settingsItemBackupDesc: String
     val settingsItemCoreEngine: String
     val settingsItemAboutDesc: String
     val settingsEventsCount: String
-    val settingsEnabled: String
-    val settingsDisabled: String
     val msgSettingsSaved: String
     // HWID & subscription headers
     val hwidTitle: String
@@ -490,7 +483,6 @@ interface AppStrings {
     val hwidPreviewDesc: String
     val hwidPrivacyNote: String
     // Settings routing & proxied apps
-    val settingsGroupRouting: String
     val settingsItemRoutingTitle: String
     val settingsItemAppsTitle: String
     val splitAllAppsSummary: String
@@ -531,9 +523,14 @@ interface AppStrings {
     val proxyAllowLanDesc: String
     val proxyEndpointsTitle: String
     val stealthSettingsTitle: String
-    val stealthSettingsSubtitle: String
     val stealthBadgeNoRoot: String
     val stealthBadgeRoot: String
+    val stealthBadgeSilent: String
+    val stealthBadgeHidden: String
+    val stealthBadgeWakeLock: String
+    val stealthBadgeWatchdog: String
+    val stealthRootSectionHeader: String
+    val stealthRootSectionHintCollapsed: String
     val stealthSectionHideNoRoot: String
     val stealthSectionHideRoot: String
     val stealthSectionMemoryNoRoot: String
@@ -596,18 +593,14 @@ interface AppStrings {
     // Auto-selection rules settings
     val autoSelectSettingsTitle: String
     val autoSelectRulesSummary: String
-    val autoSelectSubtitleSummaryUrlTest: String
-    val autoSelectSubtitleSummaryFallback: String
-    val autoSelectSubtitleSummaryManual: String
     val autoSelectPreviewTitle: String
     val autoSelectPreviewEmpty: String
     val autoSelectPingNow: String
-    val autoSelectStrategySection: String
-    val autoSelectUrlTestDesc: String
-    val autoSelectFallbackDesc: String
-    val autoSelectManualDesc: String
+    val autoSelectPingSection: String
     val autoSelectThresholdsSection: String
+    val autoSelectUrlTestToleranceHint: String
     val autoSelectFallbackTolerance: String
+    val autoSelectFallbackToleranceHint: String
     val autoSelectMaxPingLabel: String
     val autoSelectNoLimit: String
     val autoSelectRulesSection: String
@@ -627,12 +620,30 @@ interface AppStrings {
     val autoSelectSaveApply: String
     val autoSelectResetDefaults: String
     val autoSelectRulesApplied: String
+    // Service-targeted auto-selection
+    val autoSelectServiceSection: String
+    val autoSelectServiceToggleTitle: String
+    val autoSelectServiceToggleDesc: String
+    val autoSelectServiceActiveSummary: String
+    val autoSelectServicePickAction: String
+    val autoSelectServiceCustomHint: String
+    val dashboardServiceAutoTitle: String
+    val dashboardServiceAutoPickChip: String
+    val dashboardServiceAutoClear: String
+    val servicePickerAutoConnectBtn: String
+    val servicePickerPinAutoTargetBtn: String
+    val servicePickerPinnedAutoTargetBtn: String
+    val msgServiceAutoTargetSaved: String
+    val msgServiceAutoTargetCleared: String
+    val msgServiceAutoPicking: String
+    val msgServiceAutoPicked: String
     // GitHub & Update Checker (latest release tag only)
     val aboutGithubButton: String
     val updateCheckButton: String
     val updateChecking: String
     val updateAvailableTitle: String
     val updateAvailableInline: String
+    val updateBannerDesc: String
     val updateDownloadButton: String
     val updateUpToDate: String
     val updateCheckFailed: String
@@ -647,6 +658,25 @@ interface AppStrings {
     val qsSystemTileAdded: String
     val qsSystemTileAlreadyAdded: String
     val qsSystemTileDeclined: String
+    // Connection drop detection & automatic ping refresh
+    val dropDetectSectionTitle: String
+    val dropDetectTitle: String
+    val dropDetectDesc: String
+    val dropAutoReconnectTitle: String
+    val dropAutoReconnectDesc: String
+    val dropCheckIntervalLabel: String
+    val msgDropDetected: String
+    val msgDropReconnecting: String
+    val healthStatusChecking: String
+    val healthStatusSuspect: String
+    val healthStatusDropped: String
+    val healthStatusRecovering: String
+    val autoPingTitle: String
+    val autoPingDesc: String
+    val autoPingIntervalLabel: String
+    val autoPingMinSuffix: String
+    val autoPingSummaryEvery: String
+    val autoPingSummaryOff: String
 }
 
 object RussianStrings : AppStrings {
@@ -803,7 +833,7 @@ object RussianStrings : AppStrings {
     override val coreNativeBadge = "sing-box + Xray"
     override val coreControlBadge = "sing-box config • TUN"
     override val coreDialogTitle = "Движки ядер (sing-box + Xray)"
-    override val coreDialogNativeBody = "Подключены нативные ядра sing-box (TUN, DNS, маршрутизация, WARP, Hysteria2) и Xray-core 26.11.9 (VLESS/Reality, xHTTP/SplitHTTP, VMess, Trojan, Shadowsocks, TLS Fragment). Режим работы можно выбрать в разделе «Настройки → Ядро, UrlTest и DNS»."
+    override val coreDialogNativeBody = "Подключены нативные ядра sing-box (TUN, DNS, маршрутизация, WARP, Hysteria2) и Xray-core 26.11.9 (VLESS/Reality, xHTTP/SplitHTTP, VMess, Trojan, Shadowsocks, TLS Fragment). Режим работы можно выбрать в разделе «Настройки → Ядро, DNS и TUN»."
     override val coreDialogControlBody = "Android VpnService, TUN-интерфейс, split-tunneling, компилятор sing-box 1.11+ JSON, реальный замер TCP/TLS пинга и регистрация Cloudflare WARP работают полностью.\n\nПоскольку официальный SagerNet/sing-box не публикует libbox.aar в Maven Central, для полной пересылки пакетов VLESS/Reality соберите open-source ядро через gomobile и поместите файл в app/libs/libbox.aar:\n\ngomobile bind -target=android -o libbox.aar ./experimental/libbox\n\nHasuap автоматически подключит libbox при сборке без загрузки бинарников из сети."
     override val presetActiveLabel = "Пресет"
     override val tabNodes = "Сервера"
@@ -899,7 +929,6 @@ object RussianStrings : AppStrings {
     override val tuningPresets = "Пресеты"
     override val tuningTls = "TLS-трюки"
     override val tuningWarp = "WARP"
-    override val tuningRouting = "Маршруты"
     override val presetSubtitle = "Настройка в один тап в стиле Incy — пресет обновляет TLS, WARP и маршрутизацию с возможностью ручной правки."
     override val presetBalanced = "Сбалансированный"
     override val presetBalancedDesc = "Оптимальная скорость, обход LAN и региона, блок рекламы, uTLS Chrome."
@@ -946,7 +975,6 @@ object RussianStrings : AppStrings {
     override val warpAutoRegister = "Автогенерация WARP"
     override val warpRegistering = "Регистрация в Cloudflare…"
     override val warpScanEndpoints = "Сканер Endpoint-ов"
-    override val warpScanning = "Сканирование…"
     override val warpEndpoint = "Endpoint (IP:порт)"
     override val warpPrivateKey = "Private Key (X25519)"
     override val warpPeerKey = "Peer Public Key"
@@ -957,7 +985,6 @@ object RussianStrings : AppStrings {
     override val warpMtu = "MTU WARP"
     override val warpNoiseTitle = "Noise / AmneziaWG-пакеты"
     override val warpNoiseDesc = "Отправка маскирующих UDP-пакетов перед рукопожатием WireGuard."
-    override val warpNoiseMode = "Режим шума"
     override val warpNoiseCount = "Количество пакетов"
     override val warpNoiseSize = "Размер пакетов (байт)"
     override val warpNoiseDelay = "Задержка (мс)"
@@ -979,14 +1006,11 @@ object RussianStrings : AppStrings {
     override val actionDirect = "Напрямую"
     override val actionBlock = "Блок"
     override val emptyRulesHint = "Добавьте домены, IP-подсети или порты для точной маршрутизации sing-box."
-    override val splitTunnelTitle = "Split-Tunneling (приложения)"
     override val splitModeAll = "Все"
     override val splitModeBypass = "Исключить"
     override val splitModeOnly = "Только выбранные"
     override val splitSearchApps = "Поиск приложений…"
-    override val splitSelectedCount = "Выбрано приложений"
     override val splitAddPackage = "Добавить package ID вручную"
-    override val splitManageApps = "Выбрать приложения"
     override val exportTitle = "Экспорт и резервное копирование"
     override val exportDesc = "Выгрузка всех конфигураций через системный проводник Android (SAF) без лишних разрешений."
     override val exportSingBoxJson = "sing-box JSON"
@@ -997,7 +1021,6 @@ object RussianStrings : AppStrings {
     override val importModeTitle = "Как импортировать конфигурации?"
     override val importModeMerge = "Добавить к текущим"
     override val importModeReplace = "Заменить сервера"
-    override val diagnosticsTitle = "Диагностика и конфиг"
     override val openLiveLogs = "Живые логи"
     override val openJsonInspector = "Инспектор sing-box JSON"
     override val liveLogsTitle = "Живые логи Hasuap"
@@ -1011,19 +1034,22 @@ object RussianStrings : AppStrings {
     override val jsonLines = "строк"
     override val jsonOutbounds = "outbounds"
     override val jsonRules = "правил"
-    override val coreNetworkTitle = "Ядро, UrlTest и DNS"
-    override val urlTestUrl = "URL для проверки (UrlTest)"
-    override val urlTestInterval = "Интервал автотеста (сек)"
+    override val coreNetworkTitle = "Ядро, DNS и TUN"
+    override val urlTestUrl = "URL проверки ядра внутри VPN (UrlTest)"
+    override val urlTestUrlHint = "Лёгкий 204-запрос внутри активного туннеля для переключения узлов ядром"
+    override val urlTestInterval = "Интервал автотеста ядра внутри VPN (сек)"
+    override val urlTestIntervalHint = "Как часто sing-box сам перепроверяет узлы при работающем VPN (пинг в списке не меняет)"
     override val urlTestTolerance = "Порог переключения (мс)"
     override val dnsRemote = "Удаленный DNS (DoH/DoT)"
     override val dnsDirect = "Прямой DNS"
     override val dnsFakeIp = "FakeIP DNS"
+    override val coreDnsFakeIpDesc = "Подменяет DNS-ответы виртуальными адресами для быстрой маршрутизации по доменам"
+    override val coreAutoSelectMovedHint = "URL-проверка, пороги переключения и автопинг находятся в разделе «Правила автовыбора»."
     override val tunStack = "Стек TUN"
     override val tunMtu = "MTU туннеля"
     override val ipv6Mode = "Режим IPv6"
     override val openSystemVpn = "Always-On VPN и Kill Switch"
     override val openSystemVpnDesc = "Открыть системные настройки VPN Android"
-    override val appearanceTitle = "Внешний вид и язык"
     override val languageLabel = "Язык интерфейса"
     override val themeLabel = "Тема оформления"
     override val themeSystem = "Системная"
@@ -1031,7 +1057,6 @@ object RussianStrings : AppStrings {
     override val themeDark = "Темная"
     override val dynamicColorLabel = "Динамические цвета Material You"
     override val dynamicColorDesc = "Адаптация палитры под обои (Android 12+)"
-    override val accountTitle = "Аккаунт Google и синхронизация"
     override val signOut = "Выйти"
     override val deleteCloudData = "Очистить облачные данные"
     override val deleteCloudConfirmTitle = "Удалить все данные из облака?"
@@ -1068,19 +1093,17 @@ object RussianStrings : AppStrings {
     override val deleteLocalConfirmTitle = "Удалить все локальные данные?"
     override val deleteLocalConfirmBody = "Все серверы, подписки, правила маршрутизации и настройки туннеля на этом устройстве будут удалены. Рекомендуем сначала сохранить ZIP-бэкап."
     override val msgLocalCleared = "Локальные данные очищены"
-    override val settingsGroupGeneral = "Общие"
-    override val settingsGroupSubscriptions = "Подписки и идентификация"
-    override val settingsGroupNetwork = "Ядро и сеть"
-    override val settingsGroupData = "Конфигурации и бэкап"
-    override val settingsGroupDiagnostics = "Диагностика"
+    override val settingsSubtitle = "Подключение, маршруты, диагностика и профиль"
     override val settingsGroupAccount = "Аккаунт и облако"
-    override val settingsGroupAbout = "О приложении"
+    override val settingsGroupProfileData = "Профиль и данные"
+    override val settingsGroupConnection = "Подключение и сеть"
+    override val settingsGroupRoutingSystem = "Маршруты и система"
+    override val settingsGroupAppearance = "Внешний вид"
+    override val settingsGroupDiagnosticsAbout = "Диагностика и о проекте"
     override val settingsItemBackupDesc = "Экспорт JSON, URI, ZIP и восстановление из файла"
-    override val settingsItemCoreEngine = "Ядра sing-box + Xray-core"
+    override val settingsItemCoreEngine = "Движок ядра"
     override val settingsItemAboutDesc = "v1.0.0 • GNU GPL-3.0 • Open-Source"
     override val settingsEventsCount = "событий"
-    override val settingsEnabled = "Вкл"
-    override val settingsDisabled = "Выкл"
     override val msgSettingsSaved = "Настройки сохранены"
     override val hwidTitle = "Отправка HWID"
     override val hwidNavSubtitleOff = "Выкл • заголовки устройства не отправляются"
@@ -1102,7 +1125,6 @@ object RussianStrings : AppStrings {
     override val hwidPreviewTitle = "Предпросмотр HTTP-заголовков"
     override val hwidPreviewDesc = "Именно эти заголовки будут отправлены при следующем обновлении подписки:"
     override val hwidPrivacyNote = "Для приватности Hasuap использует случайный сбрасываемый идентификатор приложения, а не постоянные IMEI, MAC или серийный номер устройства. Настройки HWID хранятся только локально."
-    override val settingsGroupRouting = "Маршрутизация"
     override val settingsItemRoutingTitle = "Правила маршрутизации"
     override val settingsItemAppsTitle = "Проксируемые приложения"
     override val splitAllAppsSummary = "Все приложения через VPN"
@@ -1141,10 +1163,15 @@ object RussianStrings : AppStrings {
     override val proxyAllowLanTitle = "Доступ из локальной сети (LAN)"
     override val proxyAllowLanDesc = "Слушать 0.0.0.0 вместо 127.0.0.1 для других устройств в Wi-Fi"
     override val proxyEndpointsTitle = "Адреса локального прокси"
-    override val stealthSettingsTitle = "Режим, скрытие и память"
-    override val stealthSettingsSubtitle = "TUN/Proxy, маскировка и защита от выгрузки (с Root и без)"
+    override val stealthSettingsTitle = "Режим, защита и скрытность"
     override val stealthBadgeNoRoot = "Без Root"
     override val stealthBadgeRoot = "Root"
+    override val stealthBadgeSilent = "тихое ув."
+    override val stealthBadgeHidden = "скрыто"
+    override val stealthBadgeWakeLock = "WakeLock"
+    override val stealthBadgeWatchdog = "обрыв %dс"
+    override val stealthRootSectionHeader = "Root-инструменты (опционально)"
+    override val stealthRootSectionHintCollapsed = "Скрытие значка VPN, глобальный прокси, Doze и OOM-защита"
     override val stealthSectionHideNoRoot = "Скрытие подключений"
     override val stealthSectionHideRoot = "Скрытие подключений (Root)"
     override val stealthSectionMemoryNoRoot = "Защита от выгрузки из памяти"
@@ -1206,18 +1233,14 @@ object RussianStrings : AppStrings {
     override val msgPortSaved = "Порт прокси сохранён: %d"
     override val autoSelectSettingsTitle = "Правила автовыбора"
     override val autoSelectRulesSummary = "порог %d мс • резерв %d мс • %dс"
-    override val autoSelectSubtitleSummaryUrlTest = "Самый быстрый • порог %d мс • %dс"
-    override val autoSelectSubtitleSummaryFallback = "Резервирование • порог %d мс • %dс"
-    override val autoSelectSubtitleSummaryManual = "Вручную • автопереключение отключено"
     override val autoSelectPreviewTitle = "Текущий выбор по правилам"
     override val autoSelectPreviewEmpty = "Нет серверов для предпросмотра"
     override val autoSelectPingNow = "Замерить"
-    override val autoSelectStrategySection = "Стратегия выбора"
-    override val autoSelectUrlTestDesc = "Автоматически держит самый быстрый узел и переключает, если другой быстрее больше чем на порог."
-    override val autoSelectFallbackDesc = "Использует основной сервер и переключается на резервный только при сбое или росте задержки выше порога."
-    override val autoSelectManualDesc = "Всегда использует выбранный вами сервер без автоматического переключения."
-    override val autoSelectThresholdsSection = "Проверка и пороги переключения"
+    override val autoSelectPingSection = "Проверка пинга и автообновление"
+    override val autoSelectThresholdsSection = "Пороги переключения"
+    override val autoSelectUrlTestToleranceHint = "Режим «Самый быстрый»: сменит узел, только если другой быстрее больше чем на это значение."
     override val autoSelectFallbackTolerance = "Порог автопереключения Fallback (мс)"
+    override val autoSelectFallbackToleranceHint = "Режим «Автовыбор»: держит основной узел и переходит на резерв лишь при сбое или большом росте задержки."
     override val autoSelectMaxPingLabel = "Макс. допустимый пинг (мс, 0 = без лимита)"
     override val autoSelectNoLimit = "Без лимита"
     override val autoSelectRulesSection = "Правила отбора и приоритеты"
@@ -1237,11 +1260,28 @@ object RussianStrings : AppStrings {
     override val autoSelectSaveApply = "Сохранить и применить"
     override val autoSelectResetDefaults = "Сбросить правила"
     override val autoSelectRulesApplied = "Правила автовыбора применены"
+    override val autoSelectServiceSection = "Автовыбор под сервис"
+    override val autoSelectServiceToggleTitle = "Подбирать сервер под сервис"
+    override val autoSelectServiceToggleDesc = "При подключении в авторежимах проверять выбранный сервис (без геоблока) и оставлять в пуле только рабочие узлы"
+    override val autoSelectServiceActiveSummary = "под %s"
+    override val autoSelectServicePickAction = "Подобрать и подключить сейчас"
+    override val autoSelectServiceCustomHint = "Свой домен или URL (например, gemini.google.com)"
+    override val dashboardServiceAutoTitle = "Автовыбор под"
+    override val dashboardServiceAutoPickChip = "Автовыбор под сервис…"
+    override val dashboardServiceAutoClear = "Сбросить привязку к сервису"
+    override val servicePickerAutoConnectBtn = "Автоподбор и подключить"
+    override val servicePickerPinAutoTargetBtn = "Для автовыбора"
+    override val servicePickerPinnedAutoTargetBtn = "В автовыборе"
+    override val msgServiceAutoTargetSaved = "Автовыбор привязан к %s"
+    override val msgServiceAutoTargetCleared = "Автовыбор переключён на общий пинг"
+    override val msgServiceAutoPicking = "Подбираем рабочий сервер для %s…"
+    override val msgServiceAutoPicked = "Автовыбор (%s): %s · %d мс"
     override val aboutGithubButton = "GitHub • Andreydr0id/Hasuap"
     override val updateCheckButton = "Проверить обновления"
     override val updateChecking = "Проверяем последний релиз…"
     override val updateAvailableTitle = "Доступно обновление %s"
     override val updateAvailableInline = "Доступен новый тег %s (установлена v%s)"
+    override val updateBannerDesc = "Нажмите, чтобы посмотреть изменения и скачать релиз"
     override val updateDownloadButton = "Открыть / Скачать"
     override val updateUpToDate = "Установлена актуальная версия (%s)"
     override val updateCheckFailed = "Не удалось проверить обновления"
@@ -1255,6 +1295,24 @@ object RussianStrings : AppStrings {
     override val qsSystemTileAdded = "Плитка VPN добавлена в быстрые настройки"
     override val qsSystemTileAlreadyAdded = "Плитка VPN уже есть в быстрых настройках"
     override val qsSystemTileDeclined = "Добавление плитки отменено"
+    override val dropDetectSectionTitle = "Автодетект обрыва связи"
+    override val dropDetectTitle = "Автодетект обрыва соединения"
+    override val dropDetectDesc = "Проверять прохождение трафика через туннель и сбрасывать зависшие сокеты при потере связи"
+    override val dropAutoReconnectTitle = "Автопереподключение при обрыве"
+    override val dropAutoReconnectDesc = "Перезапускать туннель или переключать узел при подтверждённом обрыве"
+    override val dropCheckIntervalLabel = "Интервал проверки связи (сек)"
+    override val msgDropDetected = "Обнаружен обрыв VPN-соединения"
+    override val msgDropReconnecting = "Обнаружен обрыв связи — переподключение…"
+    override val healthStatusChecking = "Проверка канала…"
+    override val healthStatusSuspect = "Возможен обрыв • сброс сокетов"
+    override val healthStatusDropped = "Обрыв соединения"
+    override val healthStatusRecovering = "Переподключение…"
+    override val autoPingTitle = "Фоновое автообновление пинга в списке"
+    override val autoPingDesc = "Периодически замеряет задержку серверов и обновляет цифры в списке даже без включённого VPN"
+    override val autoPingIntervalLabel = "Период фонового автопинга (мин)"
+    override val autoPingMinSuffix = "м"
+    override val autoPingSummaryEvery = "пинг каждые %d мин"
+    override val autoPingSummaryOff = "автопинг выкл"
 }
 
 object EnglishStrings : AppStrings {
@@ -1411,7 +1469,7 @@ object EnglishStrings : AppStrings {
     override val coreNativeBadge = "sing-box + Xray"
     override val coreControlBadge = "sing-box config • TUN"
     override val coreDialogTitle = "Core Engines (sing-box + Xray)"
-    override val coreDialogNativeBody = "Both native sing-box (TUN, DNS, routing, WARP, Hysteria2) and Xray-core 26.11.9 (VLESS/Reality, xHTTP/SplitHTTP, VMess, Trojan, Shadowsocks, TLS Fragment) are bundled and active. Switch modes under Settings → Core, UrlTest & DNS."
+    override val coreDialogNativeBody = "Both native sing-box (TUN, DNS, routing, WARP, Hysteria2) and Xray-core 26.11.9 (VLESS/Reality, xHTTP/SplitHTTP, VMess, Trojan, Shadowsocks, TLS Fragment) are bundled and active. Switch modes under Settings → Core, DNS & TUN."
     override val coreDialogControlBody = "Android VpnService, TUN interface, per-app split tunneling, sing-box 1.11+ JSON compiler, real TCP/TLS latency prober, and Cloudflare WARP registration are all active.\n\nBecause official SagerNet/sing-box does not publish libbox.aar on Maven Central, build the open-source core with gomobile and drop it into app/libs/libbox.aar for full VLESS/Reality packet forwarding:\n\ngomobile bind -target=android -o libbox.aar ./experimental/libbox\n\nHasuap links libbox automatically at build time with zero runtime binary downloads."
     override val presetActiveLabel = "Preset"
     override val tabNodes = "Servers"
@@ -1507,7 +1565,6 @@ object EnglishStrings : AppStrings {
     override val tuningPresets = "Presets"
     override val tuningTls = "TLS Tricks"
     override val tuningWarp = "WARP"
-    override val tuningRouting = "Routing"
     override val presetSubtitle = "One-tap Incy-style setup — applies balanced TLS, WARP, and routing tweaks while keeping full manual control."
     override val presetBalanced = "Balanced"
     override val presetBalancedDesc = "Optimal speed, LAN & region bypass, ad blocking, Chrome uTLS."
@@ -1554,7 +1611,6 @@ object EnglishStrings : AppStrings {
     override val warpAutoRegister = "Auto-Register WARP"
     override val warpRegistering = "Registering with Cloudflare…"
     override val warpScanEndpoints = "Scan Endpoints"
-    override val warpScanning = "Scanning…"
     override val warpEndpoint = "Endpoint (IP:port)"
     override val warpPrivateKey = "Private Key (X25519)"
     override val warpPeerKey = "Peer Public Key"
@@ -1565,7 +1621,6 @@ object EnglishStrings : AppStrings {
     override val warpMtu = "WARP MTU"
     override val warpNoiseTitle = "Noise / AmneziaWG Packets"
     override val warpNoiseDesc = "Sends disguised UDP junk packets before WireGuard handshake."
-    override val warpNoiseMode = "Noise mode"
     override val warpNoiseCount = "Packet count"
     override val warpNoiseSize = "Packet size (bytes)"
     override val warpNoiseDelay = "Delay (ms)"
@@ -1587,14 +1642,11 @@ object EnglishStrings : AppStrings {
     override val actionDirect = "Direct"
     override val actionBlock = "Block"
     override val emptyRulesHint = "Add domains, IP CIDRs, or ports for fine-grained sing-box routing."
-    override val splitTunnelTitle = "Split-Tunneling (Apps)"
     override val splitModeAll = "All"
     override val splitModeBypass = "Bypass"
     override val splitModeOnly = "Only selected"
     override val splitSearchApps = "Search installed apps…"
-    override val splitSelectedCount = "Selected apps"
     override val splitAddPackage = "Add package ID manually"
-    override val splitManageApps = "Choose Apps"
     override val exportTitle = "Export & Backup"
     override val exportDesc = "Export all configurations via Android Storage Access Framework (SAF) with zero storage permissions."
     override val exportSingBoxJson = "sing-box JSON"
@@ -1605,7 +1657,6 @@ object EnglishStrings : AppStrings {
     override val importModeTitle = "How should configs be imported?"
     override val importModeMerge = "Merge with existing"
     override val importModeReplace = "Replace servers"
-    override val diagnosticsTitle = "Diagnostics & Config"
     override val openLiveLogs = "Live Logs"
     override val openJsonInspector = "sing-box JSON Inspector"
     override val liveLogsTitle = "Hasuap Live Logs"
@@ -1619,19 +1670,22 @@ object EnglishStrings : AppStrings {
     override val jsonLines = "lines"
     override val jsonOutbounds = "outbounds"
     override val jsonRules = "rules"
-    override val coreNetworkTitle = "Core, UrlTest & DNS"
-    override val urlTestUrl = "UrlTest endpoint URL"
-    override val urlTestInterval = "Auto-test interval (sec)"
+    override val coreNetworkTitle = "Core, DNS & TUN"
+    override val urlTestUrl = "In-VPN core probe URL (UrlTest)"
+    override val urlTestUrlHint = "Lightweight 204 probe inside the active tunnel used by sing-box to switch servers"
+    override val urlTestInterval = "In-VPN core probe interval (sec)"
+    override val urlTestIntervalHint = "How often sing-box re-probes nodes while VPN is active (does not refresh UI list badges)"
     override val urlTestTolerance = "Switch tolerance (ms)"
     override val dnsRemote = "Remote DNS (DoH/DoT)"
     override val dnsDirect = "Direct DNS"
     override val dnsFakeIp = "FakeIP DNS"
+    override val coreDnsFakeIpDesc = "Maps DNS responses to virtual IPs for instant domain-based routing"
+    override val coreAutoSelectMovedHint = "UrlTest endpoint, switching thresholds, and auto-ping live under Auto-Select Rules."
     override val tunStack = "TUN Stack"
     override val tunMtu = "Tunnel MTU"
     override val ipv6Mode = "IPv6 Mode"
     override val openSystemVpn = "Always-On VPN & Kill Switch"
     override val openSystemVpnDesc = "Open Android system VPN settings"
-    override val appearanceTitle = "Appearance & Language"
     override val languageLabel = "Interface language"
     override val themeLabel = "Theme mode"
     override val themeSystem = "System"
@@ -1639,7 +1693,6 @@ object EnglishStrings : AppStrings {
     override val themeDark = "Dark"
     override val dynamicColorLabel = "Material You Dynamic Color"
     override val dynamicColorDesc = "Adapt colors to device wallpaper (Android 12+)"
-    override val accountTitle = "Google Account & Sync"
     override val signOut = "Sign Out"
     override val deleteCloudData = "Clear Cloud Data"
     override val deleteCloudConfirmTitle = "Delete all cloud data?"
@@ -1676,19 +1729,17 @@ object EnglishStrings : AppStrings {
     override val deleteLocalConfirmTitle = "Delete all local data?"
     override val deleteLocalConfirmBody = "All servers, subscriptions, routing rules, and tunnel settings on this device will be removed. Exporting a ZIP backup first is recommended."
     override val msgLocalCleared = "Local data cleared"
-    override val settingsGroupGeneral = "General"
-    override val settingsGroupSubscriptions = "Subscriptions & Identity"
-    override val settingsGroupNetwork = "Core & Network"
-    override val settingsGroupData = "Configs & Backup"
-    override val settingsGroupDiagnostics = "Diagnostics"
+    override val settingsSubtitle = "Connection, routing, diagnostics & profile"
     override val settingsGroupAccount = "Account & Cloud"
-    override val settingsGroupAbout = "About"
+    override val settingsGroupProfileData = "Profile & Data"
+    override val settingsGroupConnection = "VPN & Network"
+    override val settingsGroupRoutingSystem = "Routing & System"
+    override val settingsGroupAppearance = "Appearance"
+    override val settingsGroupDiagnosticsAbout = "Diagnostics & About"
     override val settingsItemBackupDesc = "Export JSON, URI, ZIP & restore from file"
-    override val settingsItemCoreEngine = "sing-box + Xray-core Engines"
+    override val settingsItemCoreEngine = "Core Engine"
     override val settingsItemAboutDesc = "v1.0.0 • GNU GPL-3.0 • Open-Source"
     override val settingsEventsCount = "events"
-    override val settingsEnabled = "On"
-    override val settingsDisabled = "Off"
     override val msgSettingsSaved = "Settings saved"
     override val hwidTitle = "HWID Headers"
     override val hwidNavSubtitleOff = "Off • device headers are not sent"
@@ -1710,7 +1761,6 @@ object EnglishStrings : AppStrings {
     override val hwidPreviewTitle = "HTTP Headers Preview"
     override val hwidPreviewDesc = "Exact headers sent on the next subscription refresh:"
     override val hwidPrivacyNote = "For privacy, Hasuap uses a random, resettable app-scoped identifier instead of permanent IMEI, MAC, or hardware serial numbers. HWID settings stay strictly on this device."
-    override val settingsGroupRouting = "Routing"
     override val settingsItemRoutingTitle = "Routing Rules"
     override val settingsItemAppsTitle = "Proxied Apps"
     override val splitAllAppsSummary = "All apps via VPN"
@@ -1749,10 +1799,15 @@ object EnglishStrings : AppStrings {
     override val proxyAllowLanTitle = "Allow LAN connections"
     override val proxyAllowLanDesc = "Bind to 0.0.0.0 instead of 127.0.0.1 for other Wi-Fi devices"
     override val proxyEndpointsTitle = "Local proxy endpoints"
-    override val stealthSettingsTitle = "Mode, stealth & memory"
-    override val stealthSettingsSubtitle = "TUN/Proxy, hide connection & anti-kill (with & without root)"
+    override val stealthSettingsTitle = "Tunnel, stability & stealth"
     override val stealthBadgeNoRoot = "No Root"
     override val stealthBadgeRoot = "Root"
+    override val stealthBadgeSilent = "silent"
+    override val stealthBadgeHidden = "hidden"
+    override val stealthBadgeWakeLock = "WakeLock"
+    override val stealthBadgeWatchdog = "drop %ds"
+    override val stealthRootSectionHeader = "Root tools (optional)"
+    override val stealthRootSectionHintCollapsed = "Hide VPN icon, global proxy, Doze whitelist & OOM boost"
     override val stealthSectionHideNoRoot = "Hide connections"
     override val stealthSectionHideRoot = "Hide connections (Root)"
     override val stealthSectionMemoryNoRoot = "Prevent memory eviction"
@@ -1814,18 +1869,14 @@ object EnglishStrings : AppStrings {
     override val msgPortSaved = "Proxy port saved: %d"
     override val autoSelectSettingsTitle = "Auto-Select Rules"
     override val autoSelectRulesSummary = "tolerance %d ms • fallback %d ms • %ds"
-    override val autoSelectSubtitleSummaryUrlTest = "Fastest • tolerance %d ms • %ds"
-    override val autoSelectSubtitleSummaryFallback = "Fallback • tolerance %d ms • %ds"
-    override val autoSelectSubtitleSummaryManual = "Manual • automatic switching disabled"
     override val autoSelectPreviewTitle = "Matched server preview"
     override val autoSelectPreviewEmpty = "No servers available to preview"
     override val autoSelectPingNow = "Probe"
-    override val autoSelectStrategySection = "Selection strategy"
-    override val autoSelectUrlTestDesc = "Continuously selects the lowest-latency server and switches when another beats it by more than the tolerance."
-    override val autoSelectFallbackDesc = "Stays on the primary server and switches to a backup only when unreachable or slower past the fallback threshold."
-    override val autoSelectManualDesc = "Always uses the server you selected manually without automatic switching."
-    override val autoSelectThresholdsSection = "Probing & switch thresholds"
+    override val autoSelectPingSection = "Latency probing & auto-ping"
+    override val autoSelectThresholdsSection = "Switch thresholds"
+    override val autoSelectUrlTestToleranceHint = "Fastest mode: switches only when another node is faster by more than this margin."
     override val autoSelectFallbackTolerance = "Fallback switch threshold (ms)"
+    override val autoSelectFallbackToleranceHint = "Auto-select mode: stays on primary and switches to backup only on failure or large slowdown."
     override val autoSelectMaxPingLabel = "Max acceptable ping (ms, 0 = unlimited)"
     override val autoSelectNoLimit = "No limit"
     override val autoSelectRulesSection = "Selection rules & priorities"
@@ -1845,11 +1896,28 @@ object EnglishStrings : AppStrings {
     override val autoSelectSaveApply = "Save & Apply"
     override val autoSelectResetDefaults = "Reset Rules"
     override val autoSelectRulesApplied = "Auto-selection rules applied"
+    override val autoSelectServiceSection = "Service-targeted auto-select"
+    override val autoSelectServiceToggleTitle = "Auto-select for a service"
+    override val autoSelectServiceToggleDesc = "In auto modes, probe the chosen service on connect (skipping geo-blocked nodes) and keep only working servers"
+    override val autoSelectServiceActiveSummary = "for %s"
+    override val autoSelectServicePickAction = "Find & Connect Now"
+    override val autoSelectServiceCustomHint = "Custom domain or URL (e.g. gemini.google.com)"
+    override val dashboardServiceAutoTitle = "Auto-select for"
+    override val dashboardServiceAutoPickChip = "Auto-select for service…"
+    override val dashboardServiceAutoClear = "Clear service target"
+    override val servicePickerAutoConnectBtn = "Auto-pick & Connect"
+    override val servicePickerPinAutoTargetBtn = "Use for auto-select"
+    override val servicePickerPinnedAutoTargetBtn = "Used for auto-select"
+    override val msgServiceAutoTargetSaved = "Auto-select target set to %s"
+    override val msgServiceAutoTargetCleared = "Auto-select switched to general latency"
+    override val msgServiceAutoPicking = "Finding a working server for %s…"
+    override val msgServiceAutoPicked = "Auto-selected (%s): %s · %d ms"
     override val aboutGithubButton = "GitHub • Andreydr0id/Hasuap"
     override val updateCheckButton = "Check for updates"
     override val updateChecking = "Checking latest release…"
     override val updateAvailableTitle = "Update available: %s"
     override val updateAvailableInline = "New release tag %s available (installed v%s)"
+    override val updateBannerDesc = "Tap to view release notes and download APK"
     override val updateDownloadButton = "Download / Open Release"
     override val updateUpToDate = "You are on the latest version (%s)"
     override val updateCheckFailed = "Failed to check for updates"
@@ -1863,6 +1931,24 @@ object EnglishStrings : AppStrings {
     override val qsSystemTileAdded = "VPN tile added to Quick Settings"
     override val qsSystemTileAlreadyAdded = "VPN tile is already in Quick Settings"
     override val qsSystemTileDeclined = "Adding Quick Settings tile was cancelled"
+    override val dropDetectSectionTitle = "Connection drop detection"
+    override val dropDetectTitle = "Auto-detect connection drops"
+    override val dropDetectDesc = "Monitor tunnel reachability & core health and reset stalled sockets on network changes"
+    override val dropAutoReconnectTitle = "Auto-reconnect on drop"
+    override val dropAutoReconnectDesc = "Automatically restart the tunnel or switch servers after a confirmed drop"
+    override val dropCheckIntervalLabel = "Health check interval (sec)"
+    override val msgDropDetected = "VPN connection drop detected"
+    override val msgDropReconnecting = "Connection dropped — reconnecting…"
+    override val healthStatusChecking = "Checking tunnel…"
+    override val healthStatusSuspect = "Possible drop • resetting sockets"
+    override val healthStatusDropped = "Connection dropped"
+    override val healthStatusRecovering = "Reconnecting…"
+    override val autoPingTitle = "Background list ping auto-refresh"
+    override val autoPingDesc = "Periodically measures server latency and updates UI list badges even while VPN is off"
+    override val autoPingIntervalLabel = "Background ping interval (min)"
+    override val autoPingMinSuffix = "m"
+    override val autoPingSummaryEvery = "ping every %d min"
+    override val autoPingSummaryOff = "auto-ping off"
 }
 
 fun stringsFor(language: AppLanguage): AppStrings =

@@ -96,7 +96,6 @@ import com.example.i18n.LocalStrings
 import com.example.model.ConnectionState
 import com.example.model.CustomQuickTile
 import com.example.model.CustomServiceTile
-import com.example.model.QuickSetupTileId
 import com.example.model.RoutingRule
 import com.example.model.TileOrderManager
 import com.example.model.TunnelSettings

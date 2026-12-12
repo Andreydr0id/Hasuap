@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -137,6 +139,8 @@ fun SettingsScreen(
     onConsumeRequestedSection: () -> Unit = {},
     onUpdateSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
     onSaveAutoSelectSettings: ((TunnelSettings) -> TunnelSettings) -> Unit = onUpdateSettings,
+    onSavePingAutoRefresh: (Boolean, Int) -> Unit = { _, _ -> },
+    onAutoPickForService: (serviceId: String, customUrl: String) -> Unit = { _, _ -> },
     onPingAll: () -> Unit = {},
     onAddRule: (RoutingRule) -> Unit,
     onToggleRule: (RoutingRule) -> Unit,
@@ -201,9 +205,14 @@ fun SettingsScreen(
                 settings = settings,
                 profiles = profiles,
                 selectedProfileId = localPrefs.selectedProfileId,
+                customServiceTiles = localPrefs.customServiceTiles,
                 isPingingAll = isPingingAll,
+                pingAutoRefreshEnabled = localPrefs.pingAutoRefreshEnabled,
+                pingAutoRefreshMinutes = localPrefs.sanitizedPingAutoRefreshMinutes,
                 onPingAll = onPingAll,
                 onSaveAutoSelectSettings = onSaveAutoSelectSettings,
+                onSavePingAutoRefresh = onSavePingAutoRefresh,
+                onAutoPickForService = onAutoPickForService,
                 onBack = { section = SettingsSection.MAIN },
                 onNotify = onNotify,
                 modifier = modifier
@@ -245,6 +254,7 @@ fun SettingsScreen(
                 coreEngine = localPrefs.coreEngine,
                 onCoreEngineChange = onCoreEngineChange,
                 onUpdateSettings = onUpdateSettings,
+                onOpenAutoSelect = { section = SettingsSection.AUTO_SELECT },
                 onBack = { section = SettingsSection.MAIN },
                 onNotify = onNotify,
                 modifier = modifier
@@ -558,6 +568,7 @@ private fun MainSettingsHub(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onLanguageChange(lang)
@@ -598,6 +609,7 @@ private fun MainSettingsHub(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onThemeModeChange(mode)
@@ -673,6 +685,57 @@ private fun MainSettingsHub(
         SplitTunnelMode.ONLY -> "${strings.splitModeOnly} • ${settings.splitTunnelPackages.size}"
     }
 
+    val stealthSummary = remember(localPrefs.stealth, strings.lang) {
+        buildList {
+            add(
+                if (localPrefs.stealth.tunnelMode == TunnelMode.PROXY)
+                    "${strings.tunnelModeProxy} :${localPrefs.stealth.sanitizedPort}"
+                else strings.tunnelModeTun
+            )
+            if (localPrefs.stealth.autoDetectDrop) {
+                add(String.format(strings.stealthBadgeWatchdog, localPrefs.stealth.sanitizedDropCheckIntervalSec))
+            }
+            if (localPrefs.stealth.discreetNotification) add(strings.stealthBadgeSilent)
+            if (localPrefs.stealth.excludeFromRecents) add(strings.stealthBadgeHidden)
+            if (localPrefs.stealth.holdWakeLock) add(strings.stealthBadgeWakeLock)
+            if (localPrefs.stealth.rootOomProtect || localPrefs.stealth.rootGlobalProxy) {
+                add(strings.stealthBadgeRoot)
+            }
+        }.joinToString(" • ")
+    }
+
+    val autoSelectSummary = remember(
+        settings.urlTestToleranceMs,
+        settings.autoSelectConfig,
+        settings.urlTestIntervalSec,
+        localPrefs.pingAutoRefreshEnabled,
+        localPrefs.sanitizedPingAutoRefreshMinutes,
+        localPrefs.customServiceTiles,
+        strings.lang
+    ) {
+        val base = String.format(
+            strings.autoSelectRulesSummary,
+            settings.urlTestToleranceMs,
+            settings.autoSelectConfig.fallbackToleranceMs,
+            settings.urlTestIntervalSec
+        )
+        val autoPingNote = if (localPrefs.pingAutoRefreshEnabled) {
+            String.format(strings.autoPingSummaryEvery, localPrefs.sanitizedPingAutoRefreshMinutes)
+        } else {
+            strings.autoPingSummaryOff
+        }
+        val svcTarget = settings.autoSelectConfig.resolveTargetService(localPrefs.customServiceTiles)
+        buildString {
+            append(base)
+            append(" • ")
+            append(autoPingNote)
+            if (svcTarget != null) {
+                append(" • ")
+                append(String.format(strings.autoSelectServiceActiveSummary, svcTarget.name))
+            }
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier
@@ -682,20 +745,75 @@ private fun MainSettingsHub(
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
-                Text(
-                    text = strings.navSettings,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = strings.navSettings,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = strings.settingsSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            // 1. Account & Cloud Sync Banner Card (optional, manual)
+            if (updateState is AppUpdateState.UpdateAvailable) {
+                item {
+                    Surface(
+                        onClick = { showAboutDialog = true },
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_update_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            SettingsIconBadge(
+                                icon = Icons.Outlined.SystemUpdate,
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = String.format(strings.updateAvailableTitle, updateState.info.latestTag),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = strings.updateBannerDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. Profile & Data (Account, Subscription HWID, Backup/Import)
             item {
-                SettingsGroupBlock(label = strings.settingsGroupAccount) {
+                SettingsGroupBlock(label = strings.settingsGroupProfileData) {
                     Surface(
                         onClick = { onOpenSection(SettingsSection.ACCOUNT) },
                         color = Color.Transparent,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 64.dp)
                             .testTag("settings_account_row")
                     ) {
                         Row(
@@ -711,14 +829,14 @@ private fun MainSettingsHub(
                                         model = user.photoUrl,
                                         contentDescription = user.displayName,
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(42.dp)
                                             .clip(CircleShape),
                                         contentScale = ContentScale.Crop
                                     )
                                 } else {
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(42.dp)
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.primaryContainer),
                                         contentAlignment = Alignment.Center
@@ -764,7 +882,7 @@ private fun MainSettingsHub(
                             } else {
                                 Box(
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(42.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.secondaryContainer),
                                     contentAlignment = Alignment.Center
@@ -773,7 +891,7 @@ private fun MainSettingsHub(
                                         imageVector = Icons.Outlined.Smartphone,
                                         contentDescription = strings.localModeBadge,
                                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
@@ -798,12 +916,165 @@ private fun MainSettingsHub(
                             )
                         }
                     }
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.Fingerprint,
+                        iconBg = if (localPrefs.hwid.enabled)
+                            MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        iconTint = if (localPrefs.hwid.enabled)
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        title = strings.hwidTitle,
+                        subtitle = hwidSubtitle,
+                        onClick = { onOpenSection(SettingsSection.HWID) },
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Switch(
+                                    checked = localPrefs.hwid.enabled,
+                                    onCheckedChange = onToggleHwid,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_hwid_quick_switch")
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_hwid_row")
+                    )
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.Archive,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        title = strings.exportTitle,
+                        subtitle = strings.settingsItemBackupDesc,
+                        onClick = { onOpenSection(SettingsSection.BACKUP) },
+                        modifier = Modifier.testTag("settings_backup_row")
+                    )
                 }
             }
 
-            // 2. General (Appearance & Language)
+            // 2. VPN & Network (Auto-Select & Auto-Ping, Tunnel/Stability/Stealth, Core/DNS/TUN)
             item {
-                SettingsGroupBlock(label = strings.settingsGroupGeneral) {
+                SettingsGroupBlock(label = strings.settingsGroupConnection) {
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.Speed,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        title = strings.autoSelectSettingsTitle,
+                        subtitle = autoSelectSummary,
+                        onClick = { onOpenSection(SettingsSection.AUTO_SELECT) },
+                        modifier = Modifier.testTag("settings_auto_select_row")
+                    )
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.Shield,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        title = strings.stealthSettingsTitle,
+                        subtitle = stealthSummary,
+                        onClick = { onOpenSection(SettingsSection.STEALTH_KEEPALIVE) },
+                        modifier = Modifier.testTag("settings_stealth_keepalive_row")
+                    )
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.Router,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        title = strings.coreNetworkTitle,
+                        subtitle = coreSummary,
+                        onClick = { onOpenSection(SettingsSection.CORE_NETWORK) },
+                        modifier = Modifier.testTag("settings_core_network_row")
+                    )
+                }
+            }
+
+            // 3. Routing & System Integration
+            item {
+                SettingsGroupBlock(label = strings.settingsGroupRoutingSystem) {
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.AltRoute,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        title = strings.settingsItemRoutingTitle,
+                        subtitle = routingSummary,
+                        onClick = { onOpenSection(SettingsSection.ROUTING) },
+                        modifier = Modifier.testTag("settings_routing_row")
+                    )
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.Apps,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        title = strings.settingsItemAppsTitle,
+                        subtitle = splitAppsSummary,
+                        onClick = { onOpenSection(SettingsSection.SPLIT_TUNNEL) },
+                        modifier = Modifier.testTag("settings_split_tunnel_row")
+                    )
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.VpnKey,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        title = strings.openSystemVpn,
+                        subtitle = strings.openSystemVpnDesc,
+                        onClick = {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                        },
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_system_vpn_row")
+                    )
+                    SettingsRowDivider()
+                    SettingsGroupRow(
+                        icon = Icons.Outlined.DashboardCustomize,
+                        iconBg = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        title = strings.qsSystemTileTitle,
+                        subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                            strings.qsSystemTileDescApi33
+                        else strings.qsSystemTileDescLegacy,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                HasuapQuickSettingsTileService.requestAddSystemTile(context) { outcome ->
+                                    when (outcome) {
+                                        HasuapQuickSettingsTileService.TileAddOutcome.ADDED ->
+                                            onNotify(strings.qsSystemTileAdded)
+                                        HasuapQuickSettingsTileService.TileAddOutcome.ALREADY_ADDED ->
+                                            onNotify(strings.qsSystemTileAlreadyAdded)
+                                        HasuapQuickSettingsTileService.TileAddOutcome.DECLINED ->
+                                            onNotify(strings.qsSystemTileDeclined)
+                                        HasuapQuickSettingsTileService.TileAddOutcome.UNAVAILABLE ->
+                                            onNotify(strings.qsSystemTileDescLegacy)
+                                    }
+                                }
+                            } else {
+                                onNotify(strings.qsSystemTileDescLegacy)
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_quick_settings_tile_row")
+                    )
+                }
+            }
+
+            // 4. Appearance
+            item {
+                SettingsGroupBlock(label = strings.settingsGroupAppearance) {
                     SettingsGroupRow(
                         icon = Icons.Outlined.Language,
                         iconBg = MaterialTheme.colorScheme.primaryContainer,
@@ -835,7 +1106,8 @@ private fun MainSettingsHub(
                             trailing = {
                                 Switch(
                                     checked = localPrefs.dynamicColor,
-                                    onCheckedChange = onDynamicColorChange
+                                    onCheckedChange = onDynamicColorChange,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             },
                             modifier = Modifier.testTag("settings_dynamic_color_row")
@@ -844,187 +1116,15 @@ private fun MainSettingsHub(
                 }
             }
 
-            // 3. Subscriptions & HWID
+            // 5. Diagnostics & About
             item {
-                SettingsGroupBlock(label = strings.settingsGroupSubscriptions) {
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.Fingerprint,
-                        iconBg = if (localPrefs.hwid.enabled)
-                            MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        iconTint = if (localPrefs.hwid.enabled)
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        title = strings.hwidTitle,
-                        subtitle = hwidSubtitle,
-                        onClick = { onOpenSection(SettingsSection.HWID) },
-                        trailing = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Switch(
-                                    checked = localPrefs.hwid.enabled,
-                                    onCheckedChange = onToggleHwid,
-                                    modifier = Modifier.testTag("settings_hwid_quick_switch")
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        modifier = Modifier.testTag("settings_hwid_row")
-                    )
+                val aboutSubtitle = when (updateState) {
+                    is AppUpdateState.UpdateAvailable ->
+                        String.format(strings.updateAvailableTitle, updateState.info.latestTag)
+                    else ->
+                        strings.settingsItemAboutDesc.replace("1.0.0", BuildConfig.VERSION_NAME)
                 }
-            }
-
-            // 4. Routing & Proxied Apps (Split-Tunneling)
-            item {
-                SettingsGroupBlock(label = strings.settingsGroupRouting) {
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.AltRoute,
-                        iconBg = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        title = strings.settingsItemRoutingTitle,
-                        subtitle = routingSummary,
-                        onClick = { onOpenSection(SettingsSection.ROUTING) },
-                        modifier = Modifier.testTag("settings_routing_row")
-                    )
-                    SettingsRowDivider()
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.Apps,
-                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        title = strings.settingsItemAppsTitle,
-                        subtitle = splitAppsSummary,
-                        onClick = { onOpenSection(SettingsSection.SPLIT_TUNNEL) },
-                        modifier = Modifier.testTag("settings_split_tunnel_row")
-                    )
-                }
-            }
-
-            // 5. Core & Network
-            item {
-                val stealthSummary = buildString {
-                    append(
-                        if (localPrefs.stealth.tunnelMode == TunnelMode.PROXY)
-                            "${strings.tunnelModeProxy} :${localPrefs.stealth.sanitizedPort}"
-                        else strings.tunnelModeTun
-                    )
-                    if (localPrefs.stealth.discreetNotification) append(" • Silent")
-                    if (localPrefs.stealth.excludeFromRecents) append(" • Hidden")
-                    if (localPrefs.stealth.holdWakeLock) append(" • WakeLock")
-                    if (localPrefs.stealth.rootOomProtect || localPrefs.stealth.rootGlobalProxy) append(" • Root")
-                }
-                val autoSelectSummary = String.format(
-                    strings.autoSelectRulesSummary,
-                    settings.urlTestToleranceMs,
-                    settings.autoSelectConfig.fallbackToleranceMs,
-                    settings.urlTestIntervalSec
-                )
-                SettingsGroupBlock(label = strings.settingsGroupNetwork) {
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.Speed,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        title = strings.autoSelectSettingsTitle,
-                        subtitle = autoSelectSummary,
-                        onClick = { onOpenSection(SettingsSection.AUTO_SELECT) },
-                        modifier = Modifier.testTag("settings_auto_select_row")
-                    )
-                    SettingsRowDivider()
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.Shield,
-                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        title = strings.stealthSettingsTitle,
-                        subtitle = stealthSummary,
-                        onClick = { onOpenSection(SettingsSection.STEALTH_KEEPALIVE) },
-                        modifier = Modifier.testTag("settings_stealth_keepalive_row")
-                    )
-                    SettingsRowDivider()
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.Router,
-                        iconBg = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        title = strings.coreNetworkTitle,
-                        subtitle = coreSummary,
-                        onClick = { onOpenSection(SettingsSection.CORE_NETWORK) },
-                        modifier = Modifier.testTag("settings_core_network_row")
-                    )
-                    SettingsRowDivider()
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.VpnKey,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        title = strings.openSystemVpn,
-                        subtitle = strings.openSystemVpnDesc,
-                        onClick = {
-                            runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
-                        },
-                        trailing = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        modifier = Modifier.testTag("settings_system_vpn_row")
-                    )
-                    SettingsRowDivider()
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.DashboardCustomize,
-                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        title = strings.qsSystemTileTitle,
-                        subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                            strings.qsSystemTileDescApi33
-                        else strings.qsSystemTileDescLegacy,
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                HasuapQuickSettingsTileService.requestAddSystemTile(context) { outcome ->
-                                    when (outcome) {
-                                        HasuapQuickSettingsTileService.TileAddOutcome.ADDED ->
-                                            onNotify(strings.qsSystemTileAdded)
-                                        HasuapQuickSettingsTileService.TileAddOutcome.ALREADY_ADDED ->
-                                            onNotify(strings.qsSystemTileAlreadyAdded)
-                                        HasuapQuickSettingsTileService.TileAddOutcome.DECLINED ->
-                                            onNotify(strings.qsSystemTileDeclined)
-                                        HasuapQuickSettingsTileService.TileAddOutcome.UNAVAILABLE ->
-                                            onNotify(strings.qsSystemTileDescLegacy)
-                                    }
-                                }
-                            } else {
-                                onNotify(strings.qsSystemTileDescLegacy)
-                            }
-                        },
-                        modifier = Modifier.testTag("settings_quick_settings_tile_row")
-                    )
-                }
-            }
-
-            // 5. Configs & Backup
-            item {
-                SettingsGroupBlock(label = strings.settingsGroupData) {
-                    SettingsGroupRow(
-                        icon = Icons.Outlined.Archive,
-                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        title = strings.exportTitle,
-                        subtitle = strings.settingsItemBackupDesc,
-                        onClick = { onOpenSection(SettingsSection.BACKUP) },
-                        modifier = Modifier.testTag("settings_backup_row")
-                    )
-                }
-            }
-
-            // 6. Diagnostics
-            item {
-                SettingsGroupBlock(label = strings.settingsGroupDiagnostics) {
+                SettingsGroupBlock(label = strings.settingsGroupDiagnosticsAbout) {
                     SettingsGroupRow(
                         icon = Icons.Outlined.Terminal,
                         iconBg = MaterialTheme.colorScheme.primaryContainer,
@@ -1059,18 +1159,7 @@ private fun MainSettingsHub(
                         onClick = { showCoreDialog = true },
                         modifier = Modifier.testTag("settings_core_engine_row")
                     )
-                }
-            }
-
-            // 7. About
-            item {
-                val aboutSubtitle = when (updateState) {
-                    is AppUpdateState.UpdateAvailable ->
-                        String.format(strings.updateAvailableTitle, updateState.info.latestTag)
-                    else ->
-                        strings.settingsItemAboutDesc.replace("1.0.0", BuildConfig.VERSION_NAME)
-                }
-                SettingsGroupBlock(label = strings.settingsGroupAbout) {
+                    SettingsRowDivider()
                     SettingsGroupRow(
                         icon = Icons.Outlined.Info,
                         iconBg = if (updateState is AppUpdateState.UpdateAvailable)
@@ -1131,8 +1220,9 @@ private fun SettingsGroupRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {

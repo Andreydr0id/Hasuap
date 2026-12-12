@@ -1,6 +1,6 @@
 package com.example.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,11 +23,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,8 +58,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.LatencyProber
+import com.example.core.ServiceReachabilityChecker
+import com.example.data.LocalAppPrefs
 import com.example.i18n.LocalStrings
 import com.example.model.AutoSelectConfig
+import com.example.model.CustomServiceTile
 import com.example.model.SelectionMode
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
@@ -67,9 +74,14 @@ internal fun AutoSelectSettingsSubScreen(
     settings: TunnelSettings,
     profiles: List<VpnProfile>,
     selectedProfileId: String?,
+    customServiceTiles: List<CustomServiceTile> = emptyList(),
     isPingingAll: Boolean,
+    pingAutoRefreshEnabled: Boolean = true,
+    pingAutoRefreshMinutes: Int = LocalAppPrefs.DEFAULT_PING_AUTO_REFRESH_MIN,
     onPingAll: () -> Unit,
     onSaveAutoSelectSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
+    onSavePingAutoRefresh: (Boolean, Int) -> Unit = { _, _ -> },
+    onAutoPickForService: (serviceId: String, customUrl: String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -89,6 +101,14 @@ internal fun AutoSelectSettingsSubScreen(
     var interruptConnections by remember(rules.interruptConnectionsOnSwitch) { mutableStateOf(rules.interruptConnectionsOnSwitch) }
     var preferredRegions by remember(rules.preferredRegions) { mutableStateOf(rules.preferredRegions) }
     var excludeKeywords by remember(rules.excludeNameKeywords) { mutableStateOf(rules.excludeNameKeywords) }
+    var targetServiceId by remember(rules.targetServiceId) { mutableStateOf(rules.targetServiceId) }
+    var targetServiceUrl by remember(rules.targetServiceUrl) { mutableStateOf(rules.targetServiceUrl) }
+    var autoPingEnabled by remember(pingAutoRefreshEnabled) { mutableStateOf(pingAutoRefreshEnabled) }
+    var autoPingMinStr by remember(pingAutoRefreshMinutes) { mutableStateOf(pingAutoRefreshMinutes.toString()) }
+
+    val customTargets = remember(customServiceTiles) {
+        customServiceTiles.mapNotNull { it.toServiceTarget() }
+    }
 
     val draftSettings = remember(
         settings,
@@ -102,7 +122,9 @@ internal fun AutoSelectSettingsSubScreen(
         fallbackSortByPing,
         interruptConnections,
         preferredRegions,
-        excludeKeywords
+        excludeKeywords,
+        targetServiceId,
+        targetServiceUrl
     ) {
         settings.copy(
             urlTestEndpoint = endpoint.trim().ifBlank { "https://www.gstatic.com/generate_204" },
@@ -116,9 +138,19 @@ internal fun AutoSelectSettingsSubScreen(
                 autoProbeOnConnect = autoProbeOnConnect,
                 interruptConnectionsOnSwitch = interruptConnections,
                 preferredRegions = preferredRegions.trim(),
-                excludeNameKeywords = excludeKeywords.trim()
+                excludeNameKeywords = excludeKeywords.trim(),
+                targetServiceId = targetServiceId.trim(),
+                targetServiceUrl = if (targetServiceId.trim() == ServiceReachabilityChecker.CUSTOM_TARGET_ID) {
+                    targetServiceUrl.trim()
+                } else {
+                    ""
+                }
             )
         )
+    }
+
+    val resolvedServiceTarget = remember(draftSettings.autoSelectConfig, customServiceTiles) {
+        draftSettings.autoSelectConfig.resolveTargetService(customServiceTiles)
     }
 
     val previewWinner = remember(profiles, draftSettings, selectedProfileId) {
@@ -202,7 +234,13 @@ internal fun AutoSelectSettingsSubScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${previewWinner.protocol.uppercase()} • $pingText • $eligibleCount/${profiles.size}",
+                                        text = buildString {
+                                            append("${previewWinner.protocol.uppercase()} • $pingText • $eligibleCount/${profiles.size}")
+                                            if (resolvedServiceTarget != null) {
+                                                append(" • ")
+                                                append(String.format(strings.autoSelectServiceActiveSummary, resolvedServiceTarget.name))
+                                            }
+                                        },
                                         style = MonoTextStyle.copy(fontSize = 11.sp),
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -240,9 +278,107 @@ internal fun AutoSelectSettingsSubScreen(
                     }
                 }
 
-                // 1. Probing & Switch Thresholds
+                // 0. Service-targeted Auto-Selection
                 item {
-                    SubScreenBlockCard(title = strings.autoSelectThresholdsSection) {
+                    val serviceAutoEnabled = targetServiceId.isNotBlank()
+                    SubScreenBlockCard(title = strings.autoSelectServiceSection) {
+                        Spacer(Modifier.height(6.dp))
+                        RuleSwitchRow(
+                            title = strings.autoSelectServiceToggleTitle,
+                            description = strings.autoSelectServiceToggleDesc,
+                            checked = serviceAutoEnabled,
+                            onCheckedChange = { checked ->
+                                targetServiceId = if (checked) {
+                                    targetServiceId.ifBlank { ServiceReachabilityChecker.targets.first().id }
+                                } else {
+                                    ""
+                                }
+                            },
+                            modifier = Modifier.testTag("autoselect_service_switch")
+                        )
+                        androidx.compose.animation.AnimatedVisibility(visible = serviceAutoEnabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = targetServiceId == ServiceReachabilityChecker.CUSTOM_TARGET_ID,
+                                        onClick = { targetServiceId = ServiceReachabilityChecker.CUSTOM_TARGET_ID },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text(strings.servicePickerCustomChip, maxLines = 1, softWrap = false) },
+                                        modifier = Modifier.testTag("autoselect_service_chip_custom")
+                                    )
+                                    customTargets.forEach { target ->
+                                        FilterChip(
+                                            selected = targetServiceId == target.id,
+                                            onClick = { targetServiceId = target.id },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.TravelExplore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            },
+                                            label = { Text(target.name, maxLines = 1, softWrap = false) },
+                                            modifier = Modifier.testTag("autoselect_service_chip_${target.id}")
+                                        )
+                                    }
+                                    ServiceReachabilityChecker.targets.forEach { target ->
+                                        FilterChip(
+                                            selected = targetServiceId == target.id,
+                                            onClick = { targetServiceId = target.id },
+                                            label = { Text(target.name, maxLines = 1, softWrap = false) },
+                                            modifier = Modifier.testTag("autoselect_service_chip_${target.id}")
+                                        )
+                                    }
+                                }
+
+                                if (targetServiceId == ServiceReachabilityChecker.CUSTOM_TARGET_ID) {
+                                    val isInvalidCustom = targetServiceUrl.isNotBlank() &&
+                                        ServiceReachabilityChecker.buildCustomTarget(targetServiceUrl) == null
+                                    OutlinedTextField(
+                                        value = targetServiceUrl,
+                                        onValueChange = { targetServiceUrl = it },
+                                        label = { Text(strings.servicePickerCustomLabel) },
+                                        placeholder = { Text(strings.autoSelectServiceCustomHint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        isError = isInvalidCustom,
+                                        supportingText = if (isInvalidCustom) {
+                                            { Text(strings.servicePickerCustomInvalid) }
+                                        } else null,
+                                        singleLine = true,
+                                        textStyle = MonoTextStyle,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("autoselect_service_custom_url_input")
+                                    )
+                                }
+
+                                val canPickNow = profiles.isNotEmpty() && (
+                                    targetServiceId != ServiceReachabilityChecker.CUSTOM_TARGET_ID ||
+                                        ServiceReachabilityChecker.buildCustomTarget(targetServiceUrl) != null
+                                    )
+                                FilledTonalButton(
+                                    onClick = { onAutoPickForService(targetServiceId, targetServiceUrl) },
+                                    enabled = canPickNow,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("autoselect_service_pick_connect_button")
+                                ) {
+                                    Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.autoSelectServicePickAction, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1. Probing & Auto-Ping Schedule
+                item {
+                    SubScreenBlockCard(title = strings.autoSelectPingSection) {
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = endpoint,
@@ -253,6 +389,12 @@ internal fun AutoSelectSettingsSubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("autoselect_endpoint_input")
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = strings.urlTestUrlHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(6.dp))
                         val endpointPresets = listOf(
@@ -275,28 +417,89 @@ internal fun AutoSelectSettingsSubScreen(
                         }
 
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = intervalStr,
-                                onValueChange = { intervalStr = it.filter(Char::isDigit).take(5) },
-                                label = { Text(strings.urlTestInterval) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("autoselect_interval_input")
-                            )
-                            OutlinedTextField(
-                                value = urlTestTolStr,
-                                onValueChange = { urlTestTolStr = it.filter(Char::isDigit).take(4) },
-                                label = { Text(strings.urlTestTolerance) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("autoselect_urltest_tolerance_input")
-                            )
+                        OutlinedTextField(
+                            value = intervalStr,
+                            onValueChange = { intervalStr = it.filter(Char::isDigit).take(5) },
+                            label = { Text(strings.urlTestInterval) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autoselect_interval_input")
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = strings.urlTestIntervalHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        RuleSwitchRow(
+                            title = strings.autoPingTitle,
+                            description = strings.autoPingDesc,
+                            checked = autoPingEnabled,
+                            onCheckedChange = { autoPingEnabled = it },
+                            modifier = Modifier.testTag("autoselect_autoping_switch")
+                        )
+                        androidx.compose.animation.AnimatedVisibility(visible = autoPingEnabled) {
+                            Column {
+                                OutlinedTextField(
+                                    value = autoPingMinStr,
+                                    onValueChange = { autoPingMinStr = it.filter(Char::isDigit).take(4) },
+                                    label = { Text(strings.autoPingIntervalLabel) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("autoselect_autoping_minutes_input")
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(1, 3, 5, 10, 15, 30).forEach { mins ->
+                                        FilterChip(
+                                            selected = (autoPingMinStr.toIntOrNull() ?: LocalAppPrefs.DEFAULT_PING_AUTO_REFRESH_MIN) == mins,
+                                            onClick = { autoPingMinStr = mins.toString() },
+                                            label = {
+                                                Text(
+                                                    text = "$mins ${strings.autoPingMinSuffix}",
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("autoselect_autoping_preset_$mins")
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    }
+                }
+
+                // 2. Switch Thresholds (UrlTest vs Fallback + Max Ping)
+                item {
+                    SubScreenBlockCard(title = strings.autoSelectThresholdsSection) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = urlTestTolStr,
+                            onValueChange = { urlTestTolStr = it.filter(Char::isDigit).take(4) },
+                            label = { Text(strings.urlTestTolerance) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autoselect_urltest_tolerance_input")
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = strings.autoSelectUrlTestToleranceHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -311,7 +514,10 @@ internal fun AutoSelectSettingsSubScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Spacer(Modifier.height(12.dp))
+
                         OutlinedTextField(
                             value = fallbackTolStr,
                             onValueChange = { fallbackTolStr = it.filter(Char::isDigit).take(4) },
@@ -321,6 +527,12 @@ internal fun AutoSelectSettingsSubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("autoselect_fallback_tolerance_input")
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = strings.autoSelectFallbackToleranceHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(
@@ -336,7 +548,10 @@ internal fun AutoSelectSettingsSubScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Spacer(Modifier.height(12.dp))
+
                         OutlinedTextField(
                             value = maxPingStr,
                             onValueChange = { maxPingStr = it.filter(Char::isDigit).take(5) },
@@ -473,6 +688,10 @@ internal fun AutoSelectSettingsSubScreen(
                                         autoSelectConfig = draftSettings.autoSelectConfig
                                     )
                                 }
+                                val cleanMinutes = (autoPingMinStr.toIntOrNull() ?: LocalAppPrefs.DEFAULT_PING_AUTO_REFRESH_MIN)
+                                    .coerceIn(LocalAppPrefs.MIN_PING_AUTO_REFRESH_MIN, LocalAppPrefs.MAX_PING_AUTO_REFRESH_MIN)
+                                autoPingMinStr = cleanMinutes.toString()
+                                onSavePingAutoRefresh(autoPingEnabled, cleanMinutes)
                                 onNotify(strings.autoSelectRulesApplied)
                             },
                             modifier = Modifier
@@ -498,6 +717,10 @@ internal fun AutoSelectSettingsSubScreen(
                                 interruptConnections = false
                                 preferredRegions = ""
                                 excludeKeywords = ""
+                                targetServiceId = ""
+                                targetServiceUrl = ""
+                                autoPingEnabled = true
+                                autoPingMinStr = LocalAppPrefs.DEFAULT_PING_AUTO_REFRESH_MIN.toString()
                             },
                             modifier = Modifier
                                 .fillMaxWidth()

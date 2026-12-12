@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.system.ErrnoException
 import android.util.Base64
+import com.example.model.AutoSelectConfig
 import com.example.model.ProtocolType
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
@@ -201,6 +202,146 @@ object ServiceServerMatcher {
         }
     }
 
+    /**
+     * Orders candidates for automatic service-targeted connection probing, prioritizing
+     * non-lowPriority nodes, user favorites (when enabled), preferred regions, current active node,
+     * and lowest known TCP latency so the very first batch is most likely to succeed.
+     */
+    fun orderServiceAutoCandidates(
+        profiles: List<VpnProfile>,
+        rules: AutoSelectConfig,
+        activeProfileId: String?
+    ): List<VpnProfile> {
+        val eligible = profiles
+            .filter { it.id.isNotBlank() && it.address.isNotBlank() && it.port in 1..65535 && it.protocolEnum != ProtocolType.WARP }
+            .distinctBy { it.id }
+        if (eligible.isEmpty()) return emptyList()
+        val filtered = LatencyProber.filterAutoCandidates(eligible, rules)
+        val prefTokens = rules.preferredTokens()
+        return filtered.sortedWith(
+            compareBy<VpnProfile>(
+                { p ->
+                    when {
+                        p.lowPriority -> 2
+                        rules.preferFavorites && p.favorite -> 0
+                        else -> 1
+                    }
+                },
+                { p -> if (prefTokens.isNotEmpty() && LatencyProber.matchesAnyToken(p, prefTokens)) 0 else 1 },
+                { p -> if (p.id == activeProfileId) 0 else 1 },
+                { p ->
+                    when {
+                        p.lastPingMs in 1..60000 -> p.lastPingMs
+                        p.lastPingMs == LatencyProber.PING_UNTESTED -> 90000
+                        else -> 99999
+                    }
+                },
+                { it.name.lowercase() }
+            )
+        )
+    }
+
+    /**
+     * Picks the best `AVAILABLE` probe result obeying [AutoSelectConfig] priorities (non-lowPriority,
+     * favorites, preferred regions, maxPingMs, and lowest end-to-end service latency).
+     */
+    fun selectBestWorkingResult(
+        results: List<ServerServiceMatchResult>,
+        rules: AutoSelectConfig
+    ): ServerServiceMatchResult? {
+        val available = results.filter { it.status == ServerMatchStatus.AVAILABLE }
+        if (available.isEmpty()) return null
+
+        var pool = available
+        val excluded = rules.excludedTokens()
+        if (excluded.isNotEmpty()) {
+            pool = pool.filterNot { LatencyProber.matchesAnyToken(it.profile, excluded) }.ifEmpty { pool }
+        }
+        val nonLow = pool.filterNot { it.profile.lowPriority }
+        if (nonLow.isNotEmpty()) pool = nonLow
+
+        if (rules.preferFavorites) {
+            val favs = pool.filter { it.profile.favorite }
+            if (favs.isNotEmpty()) pool = favs
+        }
+        val prefTokens = rules.preferredTokens()
+        if (prefTokens.isNotEmpty()) {
+            val matched = pool.filter { LatencyProber.matchesAnyToken(it.profile, prefTokens) }
+            if (matched.isNotEmpty()) pool = matched
+        }
+        if (rules.maxPingMs > 0) {
+            val underCap = pool.filter {
+                (it.latencyMs in 1..rules.maxPingMs) || (it.profile.lastPingMs in 1..rules.maxPingMs)
+            }
+            if (underCap.isNotEmpty()) pool = underCap
+        }
+
+        return pool.minWithOrNull(
+            compareBy<ServerServiceMatchResult>(
+                { if (it.latencyMs in 1..60000) it.latencyMs else 99999 },
+                { if (it.profile.lastPingMs in 1..60000) it.profile.lastPingMs else 99999 },
+                { it.profile.name.lowercase() }
+            )
+        )
+    }
+
+    /**
+     * Fast service-targeted auto-selection probe used on connect: tests prioritized batches and
+     * stops early as soon as a batch discovers at least one `AVAILABLE` (non-geo-blocked) server.
+     */
+    suspend fun findWorkingServersForService(
+        context: Context,
+        target: ServiceTarget,
+        profiles: List<VpnProfile>,
+        settings: TunnelSettings,
+        activeProfileId: String?,
+        stopAfterFirstWorkingBatch: Boolean = true
+    ): List<ServerServiceMatchResult> = withContext(Dispatchers.IO) {
+        val ordered = orderServiceAutoCandidates(profiles, settings.autoSelectConfig, activeProfileId)
+        if (ordered.isEmpty()) return@withContext emptyList()
+
+        val xrayAvailable = XrayCoreBridge.isAvailable(context)
+        val xrayNodes = mutableListOf<VpnProfile>()
+        val singBoxNodes = mutableListOf<VpnProfile>()
+        ordered.forEach { p ->
+            if (xrayAvailable && XrayConfigCompiler.isXraySupportedProtocol(p)) {
+                xrayNodes.add(p)
+            } else {
+                singBoxNodes.add(p)
+            }
+        }
+
+        LiveLogBuffer.i(
+            "ServiceMatch",
+            "Auto-picking '${target.name}' (${target.host}) across ${ordered.size} candidate(s) [xray=${xrayNodes.size}, sing-box=${singBoxNodes.size}]"
+        )
+
+        val collected = java.util.Collections.synchronizedMap(LinkedHashMap<String, ServerServiceMatchResult>())
+        val recordUpdate: (ServerServiceMatchResult) -> Unit = { item ->
+            if (item.status != ServerMatchStatus.CHECKING && item.status != ServerMatchStatus.PENDING) {
+                collected[item.profile.id] = item
+            }
+        }
+
+        for (chunk in xrayNodes.chunked(XRAY_BATCH_SIZE)) {
+            currentCoroutineContext().ensureActive()
+            runXrayBatchWithFallback(context, target, chunk, settings, recordUpdate)
+            if (stopAfterFirstWorkingBatch && collected.values.any { it.status == ServerMatchStatus.AVAILABLE }) {
+                return@withContext sortResults(collected.values.toList())
+            }
+        }
+
+        for (chunk in singBoxNodes.chunked(SINGBOX_BATCH_SIZE)) {
+            currentCoroutineContext().ensureActive()
+            runSingBoxBatchWithFallback(context, target, chunk, settings, recordUpdate)
+            if (stopAfterFirstWorkingBatch && collected.values.any { it.status == ServerMatchStatus.AVAILABLE }) {
+                return@withContext sortResults(collected.values.toList())
+            }
+        }
+
+        sortResults(collected.values.toList())
+    }
+
     private suspend fun runXrayBatchWithFallback(
         context: Context,
         target: ServiceTarget,
@@ -283,24 +424,16 @@ object ServiceServerMatcher {
             }
 
             val firstPort = compiled.ports.first()
-            val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
-            var ready = false
-            while (System.currentTimeMillis() < deadline) {
-                currentCoroutineContext().ensureActive()
+            val ready = awaitLoopbackPort(firstPort) {
                 if (!activeProc.isAlive) {
                     val tail = synchronized(errTail) { errTail.takeLast(2).joinToString(" | ") }
                     LiveLogBuffer.w("ServiceMatch", "Xray probe exited early: $tail")
-                    return false
+                    false
+                } else {
+                    true
                 }
-                if (isLoopbackPortOpen(firstPort)) {
-                    ready = true
-                    break
-                }
-                delay(50L)
             }
-            if (!ready || !activeProc.isAlive) {
-                return false
-            }
+            if (!ready) return false
 
             probeBatchPorts(
                 target = target,
@@ -317,18 +450,7 @@ object ServiceServerMatcher {
             LiveLogBuffer.w("ServiceMatch", "Xray probe error: ${t.message}")
             false
         } finally {
-            withContext(NonCancellable) {
-                proc?.let { p ->
-                    runCatching { p.destroy() }
-                    val exited = runCatching { p.waitFor(300L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-                    if (!exited) {
-                        runCatching { p.destroyForcibly() }
-                        runCatching { p.waitFor(200L, TimeUnit.MILLISECONDS) }
-                    }
-                }
-                runCatching { drainThread?.interrupt() }
-                runCatching { cfgFile.delete() }
-            }
+            stopXrayProcessSafely(proc, drainThread, cfgFile)
         }
     }
 
@@ -426,17 +548,7 @@ object ServiceServerMatcher {
             }
 
             val firstPort = compiled.ports.first()
-            val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
-            var ready = false
-            while (System.currentTimeMillis() < deadline) {
-                currentCoroutineContext().ensureActive()
-                if (isLoopbackPortOpen(firstPort)) {
-                    ready = true
-                    break
-                }
-                delay(50L)
-            }
-            if (!ready) return false
+            if (!awaitLoopbackPort(firstPort)) return false
 
             probeBatchPorts(
                 target = target,
@@ -453,13 +565,7 @@ object ServiceServerMatcher {
             LiveLogBuffer.w("ServiceMatch", "sing-box probe error: ${t.message}")
             false
         } finally {
-            withContext(NonCancellable) {
-                SingBoxCoreBridge.withNativeLock {
-                    runCatching { server?.closeService() }
-                    runCatching { server?.close() }
-                }
-                runCatching { platform?.shutdown() }
-            }
+            closeHeadlessSingBox(server, platform)
         }
     }
 
@@ -610,18 +716,7 @@ object ServiceServerMatcher {
                 start()
             }
 
-            val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
-            var ready = false
-            while (System.currentTimeMillis() < deadline) {
-                currentCoroutineContext().ensureActive()
-                if (!activeProc.isAlive) return null
-                if (isLoopbackPortOpen(port)) {
-                    ready = true
-                    break
-                }
-                delay(50L)
-            }
-            if (!ready || !activeProc.isAlive) return null
+            if (!awaitLoopbackPort(port) { activeProc.isAlive }) return null
 
             block(port, node)
         } catch (ce: CancellationException) {
@@ -629,18 +724,7 @@ object ServiceServerMatcher {
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
-            withContext(NonCancellable) {
-                proc?.let { p ->
-                    runCatching { p.destroy() }
-                    val exited = runCatching { p.waitFor(300L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-                    if (!exited) {
-                        runCatching { p.destroyForcibly() }
-                        runCatching { p.waitFor(200L, TimeUnit.MILLISECONDS) }
-                    }
-                }
-                runCatching { drainThread?.interrupt() }
-                runCatching { cfgFile.delete() }
-            }
+            stopXrayProcessSafely(proc, drainThread, cfgFile)
         }
     }
 
@@ -689,17 +773,7 @@ object ServiceServerMatcher {
                 }
             }
 
-            val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
-            var ready = false
-            while (System.currentTimeMillis() < deadline) {
-                currentCoroutineContext().ensureActive()
-                if (isLoopbackPortOpen(port)) {
-                    ready = true
-                    break
-                }
-                delay(50L)
-            }
-            if (!ready) return null
+            if (!awaitLoopbackPort(port)) return null
 
             block(port, node)
         } catch (ce: CancellationException) {
@@ -707,14 +781,50 @@ object ServiceServerMatcher {
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
-            withContext(NonCancellable) {
-                SingBoxCoreBridge.withNativeLock {
-                    runCatching { server?.closeService() }
-                    runCatching { server?.close() }
-                }
-                runCatching { platform?.shutdown() }
+            closeHeadlessSingBox(server, platform)
+        }
+    }
+
+    private suspend fun awaitLoopbackPort(
+        port: Int,
+        stillAlive: () -> Boolean = { true }
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + STARTUP_WAIT_MS
+        while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
+            if (!stillAlive()) return false
+            if (isLoopbackPortOpen(port)) return true
+            delay(50L)
+        }
+        return false
+    }
+
+    private suspend fun stopXrayProcessSafely(
+        proc: Process?,
+        drainThread: Thread?,
+        cfgFile: File
+    ) = withContext(NonCancellable) {
+        proc?.let { p ->
+            runCatching { p.destroy() }
+            val exited = runCatching { p.waitFor(300L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!exited) {
+                runCatching { p.destroyForcibly() }
+                runCatching { p.waitFor(200L, TimeUnit.MILLISECONDS) }
             }
         }
+        runCatching { drainThread?.interrupt() }
+        runCatching { cfgFile.delete() }
+    }
+
+    private suspend fun closeHeadlessSingBox(
+        server: CommandServer?,
+        platform: HeadlessProbePlatformInterface?
+    ) = withContext(NonCancellable) {
+        SingBoxCoreBridge.withNativeLock {
+            runCatching { server?.closeService() }
+            runCatching { server?.close() }
+        }
+        runCatching { platform?.shutdown() }
     }
 
     private fun isLoopbackPortOpen(port: Int): Boolean =

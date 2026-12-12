@@ -39,7 +39,6 @@ import com.example.model.CustomTileIcon
 import com.example.model.IncyPreset
 import com.example.model.QuickSetupTileId
 import com.example.model.RoutingRule
-import com.example.model.SelectionMode
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.model.WarpMode

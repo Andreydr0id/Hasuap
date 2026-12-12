@@ -166,10 +166,17 @@ data class StealthKeepAliveConfig(
     val coreMemoryLimit: Boolean = true,
     val keepAliveOnSwipe: Boolean = true,
     // Anti-kill / memory keep-alive (root)
-    val rootOomProtect: Boolean = false
+    val rootOomProtect: Boolean = false,
+    // Connection drop auto-detection & recovery
+    val autoDetectDrop: Boolean = true,
+    val autoReconnectOnDrop: Boolean = true,
+    val dropCheckIntervalSec: Int = DEFAULT_DROP_CHECK_SEC
 ) {
     val sanitizedPort: Int
         get() = proxyPort.coerceIn(MIN_PROXY_PORT, MAX_PROXY_PORT)
+
+    val sanitizedDropCheckIntervalSec: Int
+        get() = dropCheckIntervalSec.coerceIn(MIN_DROP_CHECK_SEC, MAX_DROP_CHECK_SEC)
 
     val listenAddress: String
         get() = if (allowLan) "0.0.0.0" else "127.0.0.1"
@@ -178,6 +185,9 @@ data class StealthKeepAliveConfig(
         const val DEFAULT_PROXY_PORT = 2080
         const val MIN_PROXY_PORT = 1024
         const val MAX_PROXY_PORT = 65535
+        const val DEFAULT_DROP_CHECK_SEC = 25
+        const val MIN_DROP_CHECK_SEC = 10
+        const val MAX_DROP_CHECK_SEC = 300
     }
 }
 
@@ -189,13 +199,21 @@ data class LocalAppPrefs(
     val hwid: HwidConfig = HwidConfig(),
     val coreEngine: CoreEnginePreference = CoreEnginePreference.AUTO,
     val stealth: StealthKeepAliveConfig = StealthKeepAliveConfig(),
+    val pingAutoRefreshEnabled: Boolean = true,
+    val pingAutoRefreshMinutes: Int = DEFAULT_PING_AUTO_REFRESH_MIN,
     val quickSetupTileIds: List<String>? = null,
     val serviceTileIds: List<String>? = null,
     val customQuickTiles: List<CustomQuickTile> = emptyList(),
     val customServiceTiles: List<CustomServiceTile> = emptyList()
 ) {
-    fun effectiveQuickSetupTiles(): List<QuickSetupTileId> =
-        TileOrderManager.resolveQuickSetupTiles(quickSetupTileIds)
+    val sanitizedPingAutoRefreshMinutes: Int
+        get() = pingAutoRefreshMinutes.coerceIn(MIN_PING_AUTO_REFRESH_MIN, MAX_PING_AUTO_REFRESH_MIN)
+
+    companion object {
+        const val DEFAULT_PING_AUTO_REFRESH_MIN = 5
+        const val MIN_PING_AUTO_REFRESH_MIN = 1
+        const val MAX_PING_AUTO_REFRESH_MIN = 1440
+    }
 
     fun effectiveQuickSetupTileIds(): List<String> =
         TileOrderManager.sanitizeQuickSetupIds(
@@ -228,7 +246,7 @@ class PreferencesRepository(private val context: Context) {
         val HWID_DEVICE_MODEL_OVERRIDE = stringPreferencesKey("hwid_device_model_override")
         val SUBSCRIPTION_USER_AGENT = stringPreferencesKey("subscription_user_agent")
 
-        // TUN/Proxy + Stealth + Keep-Alive
+        // TUN/Proxy + Stealth + Keep-Alive + Drop detection
         val TUNNEL_MODE = stringPreferencesKey("tunnel_mode")
         val PROXY_PORT = intPreferencesKey("proxy_port")
         val ALLOW_LAN = booleanPreferencesKey("allow_lan")
@@ -240,6 +258,13 @@ class PreferencesRepository(private val context: Context) {
         val CORE_MEMORY_LIMIT = booleanPreferencesKey("core_memory_limit")
         val KEEP_ALIVE_ON_SWIPE = booleanPreferencesKey("keep_alive_on_swipe")
         val ROOT_OOM_PROTECT = booleanPreferencesKey("root_oom_protect")
+        val AUTO_DETECT_DROP = booleanPreferencesKey("auto_detect_drop")
+        val AUTO_RECONNECT_ON_DROP = booleanPreferencesKey("auto_reconnect_on_drop")
+        val DROP_CHECK_INTERVAL_SEC = intPreferencesKey("drop_check_interval_sec")
+
+        // Background ping auto-refresh
+        val PING_AUTO_REFRESH_ENABLED = booleanPreferencesKey("ping_auto_refresh_enabled")
+        val PING_AUTO_REFRESH_MINUTES = intPreferencesKey("ping_auto_refresh_minutes")
 
         // Android 13+ style Quick Settings tile customization
         val QUICK_SETUP_TILES = stringPreferencesKey("quick_setup_tiles")
@@ -260,7 +285,11 @@ class PreferencesRepository(private val context: Context) {
         holdWakeLock = p[Keys.HOLD_WAKELOCK] ?: false,
         coreMemoryLimit = p[Keys.CORE_MEMORY_LIMIT] ?: true,
         keepAliveOnSwipe = p[Keys.KEEP_ALIVE_ON_SWIPE] ?: true,
-        rootOomProtect = p[Keys.ROOT_OOM_PROTECT] ?: false
+        rootOomProtect = p[Keys.ROOT_OOM_PROTECT] ?: false,
+        autoDetectDrop = p[Keys.AUTO_DETECT_DROP] ?: true,
+        autoReconnectOnDrop = p[Keys.AUTO_RECONNECT_ON_DROP] ?: true,
+        dropCheckIntervalSec = (p[Keys.DROP_CHECK_INTERVAL_SEC] ?: StealthKeepAliveConfig.DEFAULT_DROP_CHECK_SEC)
+            .coerceIn(StealthKeepAliveConfig.MIN_DROP_CHECK_SEC, StealthKeepAliveConfig.MAX_DROP_CHECK_SEC)
     )
 
     val prefs: Flow<LocalAppPrefs> = context.hasuapDataStore.data
@@ -285,6 +314,9 @@ class PreferencesRepository(private val context: Context) {
                 ),
                 coreEngine = CoreEnginePreference.fromKey(p[Keys.CORE_ENGINE]),
                 stealth = readStealth(p),
+                pingAutoRefreshEnabled = p[Keys.PING_AUTO_REFRESH_ENABLED] ?: true,
+                pingAutoRefreshMinutes = (p[Keys.PING_AUTO_REFRESH_MINUTES] ?: LocalAppPrefs.DEFAULT_PING_AUTO_REFRESH_MIN)
+                    .coerceIn(LocalAppPrefs.MIN_PING_AUTO_REFRESH_MIN, LocalAppPrefs.MAX_PING_AUTO_REFRESH_MIN),
                 quickSetupTileIds = TileOrderManager.decodeTileCsv(p[Keys.QUICK_SETUP_TILES]),
                 serviceTileIds = TileOrderManager.decodeTileCsv(p[Keys.SERVICE_CHECK_TILES]),
                 customQuickTiles = TileOrderManager.decodeCustomQuickTiles(p[Keys.CUSTOM_QUICK_TILES]),
@@ -376,7 +408,14 @@ class PreferencesRepository(private val context: Context) {
                 StealthKeepAliveConfig.MIN_PROXY_PORT,
                 StealthKeepAliveConfig.MAX_PROXY_PORT
             )
-            val sanitized = next.copy(proxyPort = cleanPort)
+            val cleanDropSec = next.dropCheckIntervalSec.coerceIn(
+                StealthKeepAliveConfig.MIN_DROP_CHECK_SEC,
+                StealthKeepAliveConfig.MAX_DROP_CHECK_SEC
+            )
+            val sanitized = next.copy(
+                proxyPort = cleanPort,
+                dropCheckIntervalSec = cleanDropSec
+            )
             p[Keys.TUNNEL_MODE] = sanitized.tunnelMode.key
             p[Keys.PROXY_PORT] = sanitized.proxyPort
             p[Keys.ALLOW_LAN] = sanitized.allowLan
@@ -388,9 +427,23 @@ class PreferencesRepository(private val context: Context) {
             p[Keys.CORE_MEMORY_LIMIT] = sanitized.coreMemoryLimit
             p[Keys.KEEP_ALIVE_ON_SWIPE] = sanitized.keepAliveOnSwipe
             p[Keys.ROOT_OOM_PROTECT] = sanitized.rootOomProtect
+            p[Keys.AUTO_DETECT_DROP] = sanitized.autoDetectDrop
+            p[Keys.AUTO_RECONNECT_ON_DROP] = sanitized.autoReconnectOnDrop
+            p[Keys.DROP_CHECK_INTERVAL_SEC] = sanitized.dropCheckIntervalSec
             result = sanitized
         }
         return result
+    }
+
+    suspend fun setPingAutoRefresh(enabled: Boolean, minutes: Int) {
+        val cleanMinutes = minutes.coerceIn(
+            LocalAppPrefs.MIN_PING_AUTO_REFRESH_MIN,
+            LocalAppPrefs.MAX_PING_AUTO_REFRESH_MIN
+        )
+        safeEdit { p ->
+            p[Keys.PING_AUTO_REFRESH_ENABLED] = enabled
+            p[Keys.PING_AUTO_REFRESH_MINUTES] = cleanMinutes
+        }
     }
 
     suspend fun setQuickSetupTiles(ids: List<String>?) {

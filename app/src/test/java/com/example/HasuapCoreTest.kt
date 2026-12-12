@@ -15,7 +15,10 @@ import com.example.core.SingBoxConfigCompiler
 import com.example.core.UriParser
 import com.example.core.WarpClient
 import com.example.core.XrayConfigCompiler
+import com.example.data.CloudVaultMirror
+import com.example.data.LocalFirstSyncRepository
 import com.example.data.LocalVaultRepository
+import com.example.data.LocalVaultSnapshot
 import com.example.model.AutoSelectConfig
 import com.example.model.CustomQuickActionType
 import com.example.model.CustomQuickTile
@@ -30,6 +33,7 @@ import com.example.model.RuleMatchType
 import com.example.model.SecurityMode
 import com.example.model.SelectionMode
 import com.example.model.SplitTunnelMode
+import com.example.model.Subscription
 import com.example.model.TileOrderManager
 import com.example.model.TlsTricksConfig
 import com.example.model.TransportType
@@ -38,6 +42,11 @@ import com.example.model.VpnProfile
 import com.example.model.WarpConfig
 import com.example.model.WarpMode
 import com.example.vpn.SingBoxCoreBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -1155,5 +1164,137 @@ class HasuapCoreTest {
         assertFalse(loaded.lowPriority)
 
         vaultFile.delete()
+    }
+
+    private class FakeCloudVaultMirror(
+        var snapshot: LocalVaultSnapshot = LocalVaultSnapshot(),
+        var shouldFail: Boolean = false
+    ) : CloudVaultMirror {
+        var overwriteCount: Int = 0
+        var clearCount: Int = 0
+
+        override suspend fun ensureUserDocument(): Result<Unit> =
+            if (shouldFail) Result.failure(RuntimeException("offline")) else Result.success(Unit)
+
+        override suspend fun fetchSnapshot(): Result<LocalVaultSnapshot> =
+            if (shouldFail) Result.failure(RuntimeException("offline")) else Result.success(snapshot)
+
+        override suspend fun overwriteSnapshot(snapshot: LocalVaultSnapshot): Result<Unit> {
+            if (shouldFail) return Result.failure(RuntimeException("offline"))
+            this.snapshot = snapshot
+            overwriteCount++
+            return Result.success(Unit)
+        }
+
+        override suspend fun clearAllUserData(): Result<Unit> {
+            if (shouldFail) return Result.failure(RuntimeException("offline"))
+            this.snapshot = LocalVaultSnapshot()
+            clearCount++
+            return Result.success(Unit)
+        }
+    }
+
+    @Test
+    fun localFirstSync_localSettingsAndSubscriptionOverwriteCloud() = runBlocking {
+        val dir = File(RuntimeEnvironment.getApplication().cacheDir, "sync_local_wins_${System.nanoTime()}").apply { mkdirs() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val local = LocalVaultRepository.inDirectory(dir)
+            val localSubId = local.addSubscription(
+                Subscription(name = "Local Sub", url = "https://local.example.com/sub")
+            ).getOrThrow()
+            local.saveTunnelSettings(TunnelSettings(selectionMode = SelectionMode.MANUAL.key)).getOrThrow()
+
+            val fakeCloud = FakeCloudVaultMirror(
+                snapshot = LocalVaultSnapshot(
+                    subscriptions = listOf(
+                        Subscription(id = "remote_sub", name = "Old Cloud Sub", url = "https://cloud.example.com/sub")
+                    ),
+                    settings = TunnelSettings(selectionMode = SelectionMode.URLTEST.key),
+                    hasCustomSettings = true,
+                    hasCollectionsInitialized = true
+                )
+            )
+
+            val syncRepo = LocalFirstSyncRepository(local, fakeCloud, scope, defaultDebounceMs = 10L)
+            syncRepo.ensureUserDocument().getOrThrow()
+
+            assertEquals(SelectionMode.MANUAL.key, local.currentSnapshot().settings.selectionMode)
+            assertEquals(listOf(localSubId), local.currentSnapshot().subscriptions.map { it.id })
+            assertEquals(SelectionMode.MANUAL.key, fakeCloud.snapshot.settings.selectionMode)
+            assertEquals(listOf(localSubId), fakeCloud.snapshot.subscriptions.map { it.id })
+            assertFalse(syncRepo.hasPendingSync.value)
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun localFirstSync_emptyLocalHydratesOnceThenLocalChangesWin() = runBlocking {
+        val dir = File(RuntimeEnvironment.getApplication().cacheDir, "sync_hydrate_${System.nanoTime()}").apply { mkdirs() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val local = LocalVaultRepository.inDirectory(dir)
+            val fakeCloud = FakeCloudVaultMirror(
+                snapshot = LocalVaultSnapshot(
+                    subscriptions = listOf(
+                        Subscription(id = "cloud_sub_1", name = "Cloud Sub", url = "https://cloud.example.com/sub")
+                    ),
+                    settings = TunnelSettings(selectionMode = SelectionMode.URLTEST.key),
+                    hasCustomSettings = true,
+                    hasCollectionsInitialized = true
+                )
+            )
+
+            val syncRepo = LocalFirstSyncRepository(local, fakeCloud, scope, defaultDebounceMs = 10L)
+            syncRepo.ensureUserDocument().getOrThrow()
+            assertEquals(listOf("cloud_sub_1"), syncRepo.observeSubscriptions().first().map { it.id })
+
+            syncRepo.saveTunnelSettings(TunnelSettings(selectionMode = SelectionMode.FALLBACK.key)).getOrThrow()
+            val addedSubId = syncRepo.addSubscription(
+                Subscription(name = "Second Sub", url = "https://second.example.com/sub")
+            ).getOrThrow()
+
+            repeat(30) {
+                if (!syncRepo.hasPendingSync.value) return@repeat
+                delay(20L)
+            }
+            assertEquals(SelectionMode.FALLBACK.key, fakeCloud.snapshot.settings.selectionMode)
+            assertTrue(fakeCloud.snapshot.subscriptions.any { it.id == addedSubId })
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun localFirstSync_offlineFailureKeepsLocalMutationsAndMarksPending() = runBlocking {
+        val dir = File(RuntimeEnvironment.getApplication().cacheDir, "sync_offline_${System.nanoTime()}").apply { mkdirs() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val local = LocalVaultRepository.inDirectory(dir)
+            val fakeCloud = FakeCloudVaultMirror(shouldFail = true)
+            val syncRepo = LocalFirstSyncRepository(local, fakeCloud, scope, defaultDebounceMs = 10L)
+
+            val subId = syncRepo.addSubscription(
+                Subscription(name = "Offline Sub", url = "https://offline.example.com/sub")
+            ).getOrThrow()
+            syncRepo.saveTunnelSettings(TunnelSettings(selectionMode = SelectionMode.MANUAL.key)).getOrThrow()
+            delay(60L)
+
+            assertEquals(SelectionMode.MANUAL.key, local.currentSnapshot().settings.selectionMode)
+            assertEquals(listOf(subId), local.currentSnapshot().subscriptions.map { it.id })
+            assertTrue(syncRepo.hasPendingSync.value)
+
+            fakeCloud.shouldFail = false
+            syncRepo.forcePushNow().getOrThrow()
+            assertFalse(syncRepo.hasPendingSync.value)
+            assertEquals(SelectionMode.MANUAL.key, fakeCloud.snapshot.settings.selectionMode)
+            assertEquals(listOf(subId), fakeCloud.snapshot.subscriptions.map { it.id })
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
     }
 }

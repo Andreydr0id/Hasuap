@@ -71,6 +71,7 @@ service cloud.firestore {
              isOptionalString(data, 'subscriptionId', 128) &&
              data.rawUri is string && data.rawUri.size() <= 4096 &&
              data.favorite is bool &&
+             (!('lowPriority' in data) || data.lowPriority is bool) &&
              data.lastPingMs is int && data.lastPingMs >= -2 && data.lastPingMs <= 60000 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -128,12 +129,30 @@ service cloud.firestore {
              ]);
     }
 
+    function isValidAutoSelectConfig(m) {
+      return m is map && m.size() <= 8 &&
+             m.keys().hasOnly([
+               'preferFavorites', 'fallbackSortByPing', 'fallbackToleranceMs', 'maxPingMs',
+               'autoProbeOnConnect', 'interruptConnectionsOnSwitch', 'preferredRegions',
+               'excludeNameKeywords'
+             ]) &&
+             (!('preferFavorites' in m) || m.preferFavorites is bool) &&
+             (!('fallbackSortByPing' in m) || m.fallbackSortByPing is bool) &&
+             (!('fallbackToleranceMs' in m) || (m.fallbackToleranceMs is int && m.fallbackToleranceMs >= 50 && m.fallbackToleranceMs <= 5000)) &&
+             (!('maxPingMs' in m) || (m.maxPingMs is int && m.maxPingMs >= 0 && m.maxPingMs <= 10000)) &&
+             (!('autoProbeOnConnect' in m) || m.autoProbeOnConnect is bool) &&
+             (!('interruptConnectionsOnSwitch' in m) || m.interruptConnectionsOnSwitch is bool) &&
+             isOptionalString(m, 'preferredRegions', 240) &&
+             isOptionalString(m, 'excludeNameKeywords', 240);
+    }
+
     function isValidTunnelSettings(data) {
       return data.selectionMode is string && data.selectionMode in ['urltest', 'fallback', 'manual'] &&
              data.activePreset is string && data.activePreset in ['balanced', 'anti_dpi', 'warp_chain', 'regional', 'global', 'custom'] &&
              data.urlTestEndpoint is string && data.urlTestEndpoint.size() >= 8 && data.urlTestEndpoint.size() <= 512 &&
              data.urlTestIntervalSec is int && data.urlTestIntervalSec >= 30 && data.urlTestIntervalSec <= 86400 &&
              data.urlTestToleranceMs is int && data.urlTestToleranceMs >= 10 && data.urlTestToleranceMs <= 5000 &&
+             (!('autoSelectConfig' in data) || isValidAutoSelectConfig(data.autoSelectConfig)) &&
              isValidTlsConfig(data.tlsConfig) &&
              isValidWarpConfig(data.warpConfig) &&
              isValidRoutingFlags(data.routingFlags) &&
@@ -189,8 +208,8 @@ service cloud.firestore {
                            'name', 'protocol', 'address', 'port', 'uuid', 'flow', 'security',
                            'sni', 'fingerprint', 'publicKey', 'shortId', 'spiderX', 'transport',
                            'transportPath', 'transportHost', 'serviceName', 'alpn', 'allowInsecure',
-                           'extraParams', 'subscriptionId', 'rawUri', 'favorite', 'lastPingMs',
-                           'createdAt', 'updatedAt'
+                           'extraParams', 'subscriptionId', 'rawUri', 'favorite', 'lowPriority',
+                           'lastPingMs', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidVpnProfile(incoming());
 
@@ -201,14 +220,15 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt && (
                            // Action: Ping / Latency update
                            incoming().diff(existing()).affectedKeys().hasOnly(['lastPingMs', 'updatedAt']) ||
-                           // Action: Toggle favorite
-                           incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt']) ||
+                           // Action: Toggle favorite or low priority
+                           incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'lowPriority', 'updatedAt']) ||
                            // Action: Edit full profile parameters
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'name', 'protocol', 'address', 'port', 'uuid', 'flow', 'security',
                              'sni', 'fingerprint', 'publicKey', 'shortId', 'spiderX', 'transport',
                              'transportPath', 'transportHost', 'serviceName', 'alpn', 'allowInsecure',
-                             'extraParams', 'subscriptionId', 'rawUri', 'favorite', 'lastPingMs', 'updatedAt'
+                             'extraParams', 'subscriptionId', 'rawUri', 'favorite', 'lowPriority',
+                             'lastPingMs', 'updatedAt'
                            ])
                          );
 
@@ -305,9 +325,10 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'selectionMode', 'activePreset', 'urlTestEndpoint', 'urlTestIntervalSec',
-                           'urlTestToleranceMs', 'tlsConfig', 'warpConfig', 'routingFlags',
-                           'splitTunnelMode', 'splitTunnelPackages', 'dnsRemote', 'dnsDirect',
-                           'fakeIp', 'tunStack', 'mtu', 'ipv6Mode', 'createdAt', 'updatedAt'
+                           'urlTestToleranceMs', 'autoSelectConfig', 'tlsConfig', 'warpConfig',
+                           'routingFlags', 'splitTunnelMode', 'splitTunnelPackages', 'dnsRemote',
+                           'dnsDirect', 'fakeIp', 'tunStack', 'mtu', 'ipv6Mode', 'createdAt',
+                           'updatedAt'
                          ]) &&
                          isValidTunnelSettings(incoming());
 
@@ -318,9 +339,9 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'selectionMode', 'activePreset', 'urlTestEndpoint', 'urlTestIntervalSec',
-                           'urlTestToleranceMs', 'tlsConfig', 'warpConfig', 'routingFlags',
-                           'splitTunnelMode', 'splitTunnelPackages', 'dnsRemote', 'dnsDirect',
-                           'fakeIp', 'tunStack', 'mtu', 'ipv6Mode', 'updatedAt'
+                           'urlTestToleranceMs', 'autoSelectConfig', 'tlsConfig', 'warpConfig',
+                           'routingFlags', 'splitTunnelMode', 'splitTunnelPackages', 'dnsRemote',
+                           'dnsDirect', 'fakeIp', 'tunStack', 'mtu', 'ipv6Mode', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(userId) && docId == 'config';

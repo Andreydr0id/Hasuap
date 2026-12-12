@@ -11,6 +11,7 @@ import com.example.model.TlsTricksConfig
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.model.WarpConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,22 +29,26 @@ data class LocalVaultSnapshot(
     val subscriptions: List<Subscription> = emptyList(),
     val routingRules: List<RoutingRule> = emptyList(),
     val settings: TunnelSettings = TunnelSettings(),
-    val hasCustomSettings: Boolean = false
+    val hasCustomSettings: Boolean = false,
+    val hasCollectionsInitialized: Boolean = false,
+    val explicitlyCleared: Boolean = false
 ) {
     val hasData: Boolean
-        get() = profiles.isNotEmpty() || subscriptions.isNotEmpty() || routingRules.isNotEmpty() || hasCustomSettings
+        get() = !explicitlyCleared &&
+            (profiles.isNotEmpty() || subscriptions.isNotEmpty() || routingRules.isNotEmpty() || hasCustomSettings)
 }
 
 /**
- * Local-first JSON vault stored in app-private [Context.getFilesDir] so users can use
- * Hasuap immediately without signing into a Google account. Supports atomic file writes
- * and optional one-tap migration to Cloud Firestore if the user signs in later.
+ * Local-first JSON vault stored in app-private [Context.getFilesDir]. Acts as the
+ * authoritative source of truth both offline and when signed in with Google so remote
+ * cloud state can never overwrite local choices.
  */
-class LocalVaultRepository(context: Context) : HasuapDataRepository {
+class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepository {
 
-    private val appContext = context.applicationContext
-    private val vaultFile: File = File(appContext.filesDir, "hasuap_local_vault.json")
-    private val tmpFile: File = File(appContext.filesDir, "hasuap_local_vault.json.tmp")
+    constructor(context: Context) : this(context.applicationContext.filesDir)
+
+    private val vaultFile: File = File(vaultDir, "hasuap_local_vault.json")
+    private val tmpFile: File = File(vaultDir, "hasuap_local_vault.json.tmp")
     private val mutex = Mutex()
 
     private val state = MutableStateFlow(loadFromDisk())
@@ -71,17 +76,113 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
 
     override fun observeTunnelSettings(): Flow<TunnelSettings> = state.map { it.settings }
 
-    private suspend fun <T> mutate(block: (LocalVaultSnapshot) -> Pair<LocalVaultSnapshot, T>): Result<T> =
+    private suspend fun <T> mutate(
+        marksCollectionsInitialized: Boolean = true,
+        block: (LocalVaultSnapshot) -> Pair<LocalVaultSnapshot, T>
+    ): Result<T> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 mutex.withLock {
-                    val (updated, result) = block(state.value)
+                    val current = state.value
+                    val (rawUpdated, result) = block(current)
+                    val updated = rawUpdated.copy(
+                        hasCollectionsInitialized = rawUpdated.hasCollectionsInitialized || marksCollectionsInitialized,
+                        explicitlyCleared = false
+                    )
                     writeToDisk(updated)
                     state.value = updated
-                    result
+                    Result.success(result)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
         }
+
+    /**
+     * Populates only uninitialized portions of the local vault from a one-time cloud fetch
+     * (for fresh installs or accounts upgrading from cloud-only storage). Existing local
+     * settings, existing/modified local collections, and explicitly cleared vaults are never
+     * overwritten.
+     */
+    suspend fun seedFromRemoteIfEmpty(remote: LocalVaultSnapshot): LocalVaultSnapshot =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val current = state.value
+                if (current.explicitlyCleared) return@withLock current
+
+                val adoptSettings = !current.hasCustomSettings && remote.hasCustomSettings
+                val remoteHasCollections = remote.profiles.isNotEmpty() ||
+                    remote.subscriptions.isNotEmpty() ||
+                    remote.routingRules.isNotEmpty()
+                val adoptCollections = !current.hasCollectionsInitialized &&
+                    current.profiles.isEmpty() &&
+                    current.subscriptions.isEmpty() &&
+                    current.routingRules.isEmpty() &&
+                    remoteHasCollections
+
+                if (!adoptSettings && !adoptCollections) return@withLock current
+
+                val subIdMap = mutableMapOf<String, String>()
+                val normalizedSubs = if (adoptCollections) {
+                    remote.subscriptions
+                        .filter { it.url.trim().length >= 8 }
+                        .map { s ->
+                            val cleanId = sanitizeId(s.id)
+                            if (s.id.isNotBlank()) subIdMap[s.id] = cleanId
+                            s.copy(
+                                id = cleanId,
+                                name = s.name.trim().ifEmpty { "Subscription" }.take(160),
+                                url = s.url.trim().take(2048),
+                                autoUpdateHours = s.autoUpdateHours.coerceIn(0, 720)
+                            )
+                        }
+                } else {
+                    current.subscriptions
+                }
+                val normalizedProfiles = if (adoptCollections) {
+                    remote.profiles
+                        .filter { it.address.isNotBlank() && it.port in 1..65535 }
+                        .map { p ->
+                            val mappedSub = p.subscriptionId?.takeIf { it.isNotBlank() }?.let { subIdMap[it] ?: it }
+                            normalizeProfile(p.copy(subscriptionId = mappedSub), sanitizeId(p.id))
+                        }
+                } else {
+                    current.profiles
+                }
+                val normalizedRules = if (adoptCollections) {
+                    remote.routingRules
+                        .filter { it.pattern.isNotBlank() }
+                        .map { r ->
+                            r.copy(
+                                id = sanitizeId(r.id),
+                                label = r.label.trim().ifEmpty { r.pattern.trim() }.take(120),
+                                pattern = r.pattern.trim().take(255),
+                                priority = r.priority.coerceIn(0, 10000)
+                            )
+                        }
+                } else {
+                    current.routingRules
+                }
+
+                val merged = current.copy(
+                    profiles = normalizedProfiles,
+                    subscriptions = normalizedSubs,
+                    routingRules = normalizedRules,
+                    settings = if (adoptSettings) remote.settings else current.settings,
+                    hasCustomSettings = current.hasCustomSettings || adoptSettings,
+                    hasCollectionsInitialized = current.hasCollectionsInitialized || adoptCollections,
+                    explicitlyCleared = false
+                )
+                writeToDisk(merged)
+                state.value = merged
+                merged
+            }
+        }
+
+    private fun sanitizeId(raw: String): String =
+        raw.takeIf { VALID_ID_REGEX.matches(it) } ?: newId()
 
     private fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(20)
 
@@ -238,17 +339,27 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
         snap.copy(routingRules = snap.routingRules.filterNot { it.id == ruleId }) to Unit
     }
 
-    override suspend fun saveTunnelSettings(settings: TunnelSettings): Result<Unit> = mutate { snap ->
-        snap.copy(settings = settings, hasCustomSettings = true) to Unit
-    }
+    override suspend fun saveTunnelSettings(settings: TunnelSettings): Result<Unit> =
+        mutate(marksCollectionsInitialized = false) { snap ->
+            snap.copy(settings = settings, hasCustomSettings = true) to Unit
+        }
 
     override suspend fun clearAllUserData(): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             mutex.withLock {
-                if (vaultFile.exists()) vaultFile.delete()
-                if (tmpFile.exists()) tmpFile.delete()
-                state.value = LocalVaultSnapshot()
+                val cleared = LocalVaultSnapshot(
+                    hasCustomSettings = true,
+                    hasCollectionsInitialized = true,
+                    explicitlyCleared = true
+                )
+                writeToDisk(cleared)
+                state.value = cleared
+                Result.success(Unit)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -277,12 +388,19 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
             val settingsObj = root.optJSONObject("settings")
             val settings = settingsObj?.let { runCatching { parseSettings(it) }.getOrNull() } ?: TunnelSettings()
             val hasCustom = root.optBoolean("hasCustomSettings", settingsObj != null)
+            val hasCollections = root.optBoolean(
+                "hasCollectionsInitialized",
+                profiles.isNotEmpty() || subs.isNotEmpty() || rules.isNotEmpty()
+            )
+            val explicitlyCleared = root.optBoolean("explicitlyCleared", false)
             LocalVaultSnapshot(
                 profiles = profiles,
                 subscriptions = subs,
                 routingRules = rules,
                 settings = settings,
-                hasCustomSettings = hasCustom
+                hasCustomSettings = hasCustom,
+                hasCollectionsInitialized = hasCollections,
+                explicitlyCleared = explicitlyCleared
             )
         }.getOrElse { err ->
             Log.w("LocalVault", "Failed to read local vault, using empty state: ${err.message}")
@@ -293,8 +411,10 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
     private fun writeToDisk(snap: LocalVaultSnapshot) {
         vaultFile.parentFile?.mkdirs()
         val root = JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("hasCustomSettings", snap.hasCustomSettings)
+            put("hasCollectionsInitialized", snap.hasCollectionsInitialized)
+            put("explicitlyCleared", snap.explicitlyCleared)
             put("profiles", JSONArray().apply { snap.profiles.forEach { put(serializeProfile(it)) } })
             put("subscriptions", JSONArray().apply { snap.subscriptions.forEach { put(serializeSubscription(it)) } })
             put("routingRules", JSONArray().apply { snap.routingRules.forEach { put(serializeRule(it)) } })
@@ -310,6 +430,9 @@ class LocalVaultRepository(context: Context) : HasuapDataRepository {
 
     companion object {
         private const val MAX_VAULT_BYTES = 16L * 1024L * 1024L
+        internal val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,128}$")
+
+        fun inDirectory(dir: File): LocalVaultRepository = LocalVaultRepository(dir)
     }
 
     private fun serializeProfile(p: VpnProfile): JSONObject = JSONObject().apply {

@@ -40,6 +40,7 @@
         "subscriptionId": { "type": "string", "description": "Optional parent subscription document ID." },
         "rawUri": { "type": "string", "description": "Original or reconstructed share URI." },
         "favorite": { "type": "boolean", "description": "Whether node is starred by the user." },
+        "lowPriority": { "type": "boolean", "description": "Whether node is deprioritized during automatic server selection." },
         "lastPingMs": { "type": "integer", "description": "Last measured latency in ms (-1 = untested, -2 = timeout)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
@@ -91,6 +92,7 @@
         "urlTestEndpoint": { "type": "string", "description": "HTTP URL for latency/urltest probes." },
         "urlTestIntervalSec": { "type": "integer", "description": "Interval between urltest probes in seconds." },
         "urlTestToleranceMs": { "type": "integer", "description": "Tolerance delta in ms before switching nodes." },
+        "autoSelectConfig": { "type": "object", "description": "Automatic server selection rules map (preferFavorites, fallbackSortByPing, tolerances, region/exclusion keywords)." },
         "tlsConfig": { "type": "object", "description": "TLS tricks configuration map (fragment, padding, mixedSni, utls, ech, mux)." },
         "warpConfig": { "type": "object", "description": "Cloudflare WARP WireGuard configuration map." },
         "routingFlags": { "type": "object", "description": "Quick routing preset boolean flags." },

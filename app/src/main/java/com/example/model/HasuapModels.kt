@@ -261,6 +261,8 @@ data class Subscription(
         "lastUpdatedEpochSec" to lastUpdatedEpochSec.coerceAtLeast(0L),
         "updatedAt" to FieldValue.serverTimestamp()
     )
+
+    fun toUpdateMap(): Map<String, Any> = toCreateMap().filterKeys { it != "createdAt" }
 }
 
 @Keep
@@ -633,7 +635,9 @@ data class TunnelSettings(
     fun toCreateMap(): Map<String, Any> = mapOf(
         "selectionMode" to SelectionMode.fromKey(selectionMode).key,
         "activePreset" to IncyPreset.fromKey(activePreset).key,
-        "urlTestEndpoint" to urlTestEndpoint.trim().ifBlank { "https://www.gstatic.com/generate_204" }.take(512),
+        "urlTestEndpoint" to urlTestEndpoint.trim()
+            .let { if (it.length >= 8) it else "https://www.gstatic.com/generate_204" }
+            .take(512),
         "urlTestIntervalSec" to urlTestIntervalSec.coerceIn(30, 86400),
         "urlTestToleranceMs" to urlTestToleranceMs.coerceIn(10, 5000),
         "autoSelectConfig" to autoSelectConfig.toMap(),
@@ -642,8 +646,12 @@ data class TunnelSettings(
         "routingFlags" to routingFlags.toMap(),
         "splitTunnelMode" to SplitTunnelMode.fromKey(splitTunnelMode).key,
         "splitTunnelPackages" to splitTunnelPackages.distinct().filter { it.isNotBlank() }.take(300),
-        "dnsRemote" to dnsRemote.trim().ifBlank { "https://1.1.1.1/dns-query" }.take(255),
-        "dnsDirect" to dnsDirect.trim().ifBlank { "https://dns.google/dns-query" }.take(255),
+        "dnsRemote" to dnsRemote.trim()
+            .let { if (it.length >= 3) it else "https://1.1.1.1/dns-query" }
+            .take(255),
+        "dnsDirect" to dnsDirect.trim()
+            .let { if (it.length >= 3) it else "https://dns.google/dns-query" }
+            .take(255),
         "fakeIp" to fakeIp,
         "tunStack" to TunStack.fromKey(tunStack).key,
         "mtu" to mtu.coerceIn(1200, 9000),

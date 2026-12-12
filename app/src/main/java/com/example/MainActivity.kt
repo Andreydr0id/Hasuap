@@ -352,9 +352,9 @@ private fun HasuapApp(
                 } else null
                 HasuapViewModel(
                     appContext = appCtx,
-                    repository = cloudRepo ?: localVault,
                     prefsRepo = prefsRepo,
                     localVault = localVault,
+                    cloudMirror = cloudRepo,
                     isCloudMode = cloudRepo != null
                 )
             }

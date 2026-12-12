@@ -9,6 +9,8 @@ import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -22,7 +24,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataRepository {
+class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataRepository, CloudVaultMirror {
 
     // Always resolve the provisioned named database ID (never parameterless default)
     constructor(context: Context) : this(
@@ -541,6 +543,187 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
+        }
+    }
+
+    // --- Snapshot Sync (CloudVaultMirror) ---
+
+    override suspend fun fetchSnapshot(): Result<LocalVaultSnapshot> {
+        var path = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid/profiles"
+            val profiles = profilesCol(uid).get().await().documents.mapNotNull { doc ->
+                runCatching {
+                    doc.toObject(
+                        VpnProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.getOrNull()
+            }
+            path = "users/$uid/subscriptions"
+            val subscriptions = subscriptionsCol(uid).get().await().documents.mapNotNull { doc ->
+                runCatching {
+                    doc.toObject(
+                        Subscription::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.getOrNull()
+            }
+            path = "users/$uid/routingRules"
+            val rules = rulesCol(uid).get().await().documents.mapNotNull { doc ->
+                runCatching {
+                    doc.toObject(
+                        RoutingRule::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.getOrNull()
+            }.sortedBy { it.priority }
+            path = "users/$uid/settings/config"
+            val settingsSnap = settingsDoc(uid).get().await()
+            val hasSettings = settingsSnap.exists()
+            val settings = if (hasSettings) {
+                runCatching { TunnelSettings.fromSnapshot(settingsSnap) }.getOrDefault(TunnelSettings())
+            } else {
+                TunnelSettings()
+            }
+            Result.success(
+                LocalVaultSnapshot(
+                    profiles = profiles,
+                    subscriptions = subscriptions,
+                    routingRules = rules,
+                    settings = settings,
+                    hasCustomSettings = hasSettings,
+                    hasCollectionsInitialized = profiles.isNotEmpty() || subscriptions.isNotEmpty() || rules.isNotEmpty(),
+                    explicitlyCleared = false
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun overwriteSnapshot(snapshot: LocalVaultSnapshot): Result<Unit> {
+        var path = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            if (snapshot.hasCollectionsInitialized ||
+                snapshot.profiles.isNotEmpty() ||
+                snapshot.subscriptions.isNotEmpty() ||
+                snapshot.routingRules.isNotEmpty()
+            ) {
+                path = "users/$uid/subscriptions"
+                val validSubs = snapshot.subscriptions.filter {
+                    LocalVaultRepository.VALID_ID_REGEX.matches(it.id) && it.url.trim().length >= 8
+                }
+                mirrorCollection(
+                    collection = subscriptionsCol(uid),
+                    items = validSubs,
+                    idOf = { it.id },
+                    createMapOf = { it.toCreateMap() },
+                    updateMapOf = { it.toUpdateMap() }
+                )
+
+                path = "users/$uid/profiles"
+                val validProfiles = snapshot.profiles.filter {
+                    LocalVaultRepository.VALID_ID_REGEX.matches(it.id) &&
+                        it.address.isNotBlank() &&
+                        it.port in 1..65535
+                }.map { p ->
+                    if (p.rawUri.isBlank()) p.copy(rawUri = UriParser.buildUri(p)) else p
+                }
+                mirrorCollection(
+                    collection = profilesCol(uid),
+                    items = validProfiles,
+                    idOf = { it.id },
+                    createMapOf = { it.toCreateMap() },
+                    updateMapOf = { it.toUpdateMap() }
+                )
+
+                path = "users/$uid/routingRules"
+                val validRules = snapshot.routingRules.filter {
+                    LocalVaultRepository.VALID_ID_REGEX.matches(it.id) && it.pattern.isNotBlank()
+                }
+                mirrorCollection(
+                    collection = rulesCol(uid),
+                    items = validRules,
+                    idOf = { it.id },
+                    createMapOf = { it.toCreateMap() },
+                    updateMapOf = { it.toUpdateMap() }
+                )
+            }
+
+            if (snapshot.hasCustomSettings) {
+                path = "users/$uid/settings/config"
+                val ref = settingsDoc(uid)
+                val existing = ref.get().await()
+                if (!existing.exists()) {
+                    ref.set(snapshot.settings.toCreateMap()).await()
+                } else if (existing.getTimestamp("createdAt") != null) {
+                    ref.update(snapshot.settings.toUpdateMap()).await()
+                } else {
+                    ref.delete().await()
+                    ref.set(snapshot.settings.toCreateMap()).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    private sealed interface MirrorOp {
+        data class Delete(val ref: DocumentReference) : MirrorOp
+        data class Create(val ref: DocumentReference, val data: Map<String, Any>) : MirrorOp
+        data class Update(val ref: DocumentReference, val data: Map<String, Any>) : MirrorOp
+    }
+
+    private suspend fun <T> mirrorCollection(
+        collection: CollectionReference,
+        items: List<T>,
+        idOf: (T) -> String,
+        createMapOf: (T) -> Map<String, Any>,
+        updateMapOf: (T) -> Map<String, Any>
+    ) {
+        val existingDocs = collection.get().await().documents.associateBy { it.id }
+        val targetIds = items.mapTo(HashSet(items.size)) { idOf(it) }
+        val ops = ArrayList<MirrorOp>(existingDocs.size + items.size)
+
+        existingDocs.forEach { (id, doc) ->
+            if (id !in targetIds) {
+                ops.add(MirrorOp.Delete(doc.reference))
+            }
+        }
+        items.forEach { item ->
+            val id = idOf(item)
+            val ref = collection.document(id)
+            val existing = existingDocs[id]
+            when {
+                existing == null -> ops.add(MirrorOp.Create(ref, createMapOf(item)))
+                existing.getTimestamp("createdAt") != null -> ops.add(MirrorOp.Update(ref, updateMapOf(item)))
+                else -> {
+                    ref.delete().await()
+                    ops.add(MirrorOp.Create(ref, createMapOf(item)))
+                }
+            }
+        }
+
+        ops.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { op ->
+                when (op) {
+                    is MirrorOp.Delete -> batch.delete(op.ref)
+                    is MirrorOp.Create -> batch.set(op.ref, op.data)
+                    is MirrorOp.Update -> batch.update(op.ref, op.data)
+                }
+            }
+            batch.commit().await()
         }
     }
 

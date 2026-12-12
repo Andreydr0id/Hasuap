@@ -42,6 +42,7 @@ function makeValidProfile(ts = pastDate(5000)) {
     allowInsecure: false,
     rawUri: "vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?security=reality#DE-Frankfurt-Reality",
     favorite: false,
+    lowPriority: false,
     lastPingMs: -1,
     createdAt: ts,
     updatedAt: ts,
@@ -84,6 +85,16 @@ function makeValidSettings(ts = pastDate(5000)) {
     urlTestEndpoint: "https://www.gstatic.com/generate_204",
     urlTestIntervalSec: 300,
     urlTestToleranceMs: 50,
+    autoSelectConfig: {
+      preferFavorites: false,
+      fallbackSortByPing: false,
+      fallbackToleranceMs: 300,
+      maxPingMs: 0,
+      autoProbeOnConnect: true,
+      interruptConnectionsOnSwitch: false,
+      preferredRegions: "",
+      excludeNameKeywords: "",
+    },
     tlsConfig: {
       fragmentEnabled: true,
       fragmentPackets: "tlshello",
@@ -241,11 +252,41 @@ test("VPN Profiles: CRUD, partial ping/favorite updates, empty list, and invalid
     })
   );
 
-  // Partial update: favorite
+  // Partial update: favorite & lowPriority mutual exclusion
   await assertSucceeds(
     aliceDb.doc(`users/${ALICE_UID}/profiles/node_1`).update({
       favorite: true,
+      lowPriority: false,
       updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/profiles/node_1`).update({
+      lowPriority: true,
+      favorite: false,
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Reject non-boolean lowPriority
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/profiles/node_1`).update({
+      lowPriority: "yes",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Legacy profile without lowPriority can still be updated with lowPriority
+  const legacyProfile = makeValidProfile();
+  delete legacyProfile.lowPriority;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc(`users/${ALICE_UID}/profiles/node_legacy`).set(legacyProfile);
+  });
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/profiles/node_legacy`).update({
+      lowPriority: true,
+      favorite: false,
+      updatedAt: pastDate(300),
     })
   );
 
@@ -336,6 +377,49 @@ test("TunnelSettings singleton 'config': valid create/update, rejects arbitrary 
   // Reject arbitrary document ID or collection list
   await assertFails(aliceDb.doc(`users/${ALICE_UID}/settings/other`).set(makeValidSettings()));
   await assertFails(aliceDb.collection(`users/${ALICE_UID}/settings`).get());
+
+  // Update autoSelectConfig & manual selection mode (matches Kotlin TunnelSettings.toUpdateMap)
+  const nextAuto = {
+    ...makeValidSettings().autoSelectConfig,
+    preferFavorites: true,
+    fallbackToleranceMs: 250,
+    preferredRegions: "de,nl",
+  };
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/settings/config`).update({
+      selectionMode: "manual",
+      autoSelectConfig: nextAuto,
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Reject ghost key & out-of-range fallbackToleranceMs inside autoSelectConfig
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/settings/config`).update({
+      autoSelectConfig: { ...nextAuto, ghostFlag: true },
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/settings/config`).update({
+      autoSelectConfig: { ...nextAuto, fallbackToleranceMs: 5 },
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Legacy settings document without autoSelectConfig updates cleanly when adding autoSelectConfig
+  const legacySettings = makeValidSettings();
+  delete legacySettings.autoSelectConfig;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc(`users/${ALICE_UID}/settings/config`).set(legacySettings);
+  });
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/settings/config`).update({
+      selectionMode: "manual",
+      autoSelectConfig: nextAuto,
+      updatedAt: pastDate(400),
+    })
+  );
 
   // Reject ghost key inside tlsConfig map
   const badTls = makeValidSettings();

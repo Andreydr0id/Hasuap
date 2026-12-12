@@ -28,9 +28,11 @@ import com.example.core.SubscriptionFetcher
 import com.example.core.UriParser
 import com.example.core.WarpClient
 import com.example.core.XrayConfigCompiler
+import com.example.data.CloudVaultMirror
 import com.example.data.CoreEnginePreference
 import com.example.data.HasuapDataRepository
 import com.example.data.HwidConfig
+import com.example.data.LocalFirstSyncRepository
 import com.example.data.LocalVaultRepository
 import com.example.data.PreferencesRepository
 import com.example.data.StealthKeepAliveConfig
@@ -155,11 +157,17 @@ data class ServicePickerUiState(
 
 class HasuapViewModel(
     private val appContext: Context,
-    private val repository: HasuapDataRepository,
     private val prefsRepo: PreferencesRepository,
     private val localVault: LocalVaultRepository,
-    val isCloudMode: Boolean
+    cloudMirror: CloudVaultMirror? = null,
+    val isCloudMode: Boolean = cloudMirror != null
 ) : ViewModel() {
+
+    private val syncRepository: LocalFirstSyncRepository? = cloudMirror?.let {
+        LocalFirstSyncRepository(local = localVault, remote = it, scope = viewModelScope)
+    }
+    private val repository: HasuapDataRepository = syncRepository ?: localVault
+    private val initialVaultSnapshot = localVault.currentSnapshot()
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
@@ -200,8 +208,8 @@ class HasuapViewModel(
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
 
-    private val _hasLocalDataToMigrate = MutableStateFlow(isCloudMode && localVault.hasLocalData())
-    val hasLocalDataToMigrate: StateFlow<Boolean> = _hasLocalDataToMigrate.asStateFlow()
+    val hasLocalDataToMigrate: StateFlow<Boolean> =
+        syncRepository?.hasPendingSync ?: MutableStateFlow(false).asStateFlow()
 
     private val _isMigratingLocal = MutableStateFlow(false)
     val isMigratingLocal: StateFlow<Boolean> = _isMigratingLocal.asStateFlow()
@@ -231,41 +239,49 @@ class HasuapViewModel(
         initialValue = com.example.data.LocalAppPrefs()
     )
 
-    // Two-tier error-unwrapping StateFlows (re-throw pure CancellationException)
+    // Local-first StateFlows seeded synchronously from localVault so remote defaults never flash
     val profilesState: StateFlow<UiState<List<VpnProfile>>> = repository.observeProfiles()
         .map<List<VpnProfile>, UiState<List<VpnProfile>>> { UiState.Success(it) }
         .catch { err -> emit(unwrapFirestoreError(err, "Failed to load profiles")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Success(initialVaultSnapshot.profiles))
 
     val subscriptionsState: StateFlow<UiState<List<Subscription>>> = repository.observeSubscriptions()
         .map<List<Subscription>, UiState<List<Subscription>>> { UiState.Success(it) }
         .catch { err -> emit(unwrapFirestoreError(err, "Failed to load subscriptions")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Success(initialVaultSnapshot.subscriptions))
 
     val routingRulesState: StateFlow<UiState<List<RoutingRule>>> = repository.observeRoutingRules()
         .map<List<RoutingRule>, UiState<List<RoutingRule>>> { UiState.Success(it) }
         .catch { err -> emit(unwrapFirestoreError(err, "Failed to load routing rules")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            UiState.Success(initialVaultSnapshot.routingRules.sortedBy { it.priority })
+        )
 
     val settings: StateFlow<TunnelSettings> = repository.observeTunnelSettings()
         .catch { err ->
             val fs = findFirestoreException(err)
             if (fs == null && err is CancellationException) throw err
-            emit(TunnelSettings())
+            emit(localVault.currentSnapshot().settings)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), TunnelSettings())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialVaultSnapshot.settings)
 
     val profiles: StateFlow<List<VpnProfile>> = profilesState
         .map { (it as? UiState.Success)?.data ?: emptyList() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialVaultSnapshot.profiles)
 
     val subscriptions: StateFlow<List<Subscription>> = subscriptionsState
         .map { (it as? UiState.Success)?.data ?: emptyList() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialVaultSnapshot.subscriptions)
 
     val routingRules: StateFlow<List<RoutingRule>> = routingRulesState
         .map { (it as? UiState.Success)?.data ?: emptyList() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            initialVaultSnapshot.routingRules.sortedBy { it.priority }
+        )
 
     val activeProfile: StateFlow<VpnProfile?> = combine(
         profiles,
@@ -391,7 +407,6 @@ class HasuapViewModel(
         if (isCloudMode) {
             safeLaunch {
                 repository.ensureUserDocument()
-                _hasLocalDataToMigrate.value = localVault.reloadFromDisk().hasData
             }
         }
         safeLaunch {
@@ -673,7 +688,7 @@ class HasuapViewModel(
     fun selectProfile(profile: VpnProfile) {
         safeLaunch {
             prefsRepo.setSelectedProfileId(profile.id)
-            val cfg = settings.value
+            val cfg = localVault.currentSnapshot().settings
             val wasPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
             val updated = if (cfg.selectionModeEnum != SelectionMode.MANUAL || wasPureWarp) {
                 cfg.copy(
@@ -683,7 +698,10 @@ class HasuapViewModel(
                     } else {
                         cfg.warpConfig
                     }
-                ).also { repository.saveTunnelSettings(it) }
+                ).also { next ->
+                    repository.saveTunnelSettings(next)
+                        .onFailure { emitMessage(it.localizedMessage ?: "Settings save error") }
+                }
             } else {
                 cfg
             }
@@ -701,7 +719,7 @@ class HasuapViewModel(
 
     fun setSelectionMode(mode: SelectionMode) {
         safeLaunch {
-            val current = settings.value
+            val current = localVault.currentSnapshot().settings
             val wasPureWarp = current.warpConfig.enabled && current.warpConfig.modeEnum == WarpMode.DIRECT
             val updated = current.copy(
                 selectionMode = mode.key,
@@ -712,10 +730,11 @@ class HasuapViewModel(
                 }
             )
             repository.saveTunnelSettings(updated)
+                .onFailure { emitMessage(it.localizedMessage ?: "Settings save error") }
             LiveLogBuffer.i("Proxy", "Selection mode -> ${mode.key}")
             val curState = connectionState.value
             if ((curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING) &&
-                profiles.value.isNotEmpty()
+                localVault.currentSnapshot().profiles.isNotEmpty()
             ) {
                 launchTunnelAfterPermission(
                     overrideSettings = updated,
@@ -727,14 +746,16 @@ class HasuapViewModel(
 
     fun selectPureWarp() {
         safeLaunch {
-            val updated = settings.value.copy(
+            val current = localVault.currentSnapshot().settings
+            val updated = current.copy(
                 activePreset = IncyPreset.CUSTOM.key,
-                warpConfig = settings.value.warpConfig.copy(
+                warpConfig = current.warpConfig.copy(
                     enabled = true,
                     mode = WarpMode.DIRECT.key
                 )
             )
             repository.saveTunnelSettings(updated)
+                .onFailure { emitMessage(it.localizedMessage ?: "Settings save error") }
             LiveLogBuffer.i("Proxy", "Selection mode -> pure Cloudflare WARP (direct)")
             if (connectionState.value == ConnectionState.CONNECTED) {
                 launchTunnelAfterPermission(
@@ -1516,10 +1537,16 @@ class HasuapViewModel(
                     emitMessage(err.localizedMessage ?: "Failed to save subscription")
                     return@safeLaunch
                 }
-                if (fetched.profiles.isNotEmpty()) {
+                val savedCount = if (fetched.profiles.isNotEmpty()) {
                     repository.addProfilesBatch(fetched.profiles.map { it.copy(subscriptionId = subId) })
+                        .getOrElse { err ->
+                            emitMessage(err.localizedMessage ?: "Failed to save subscription servers")
+                            return@safeLaunch
+                        }
+                } else {
+                    0
                 }
-                emitMessage(String.format(currentStrings().msgSubUpdated, fetched.profiles.size))
+                emitMessage(String.format(currentStrings().msgSubUpdated, savedCount))
             } finally {
                 _isRefreshingSubs.value = false
             }
@@ -1600,15 +1627,15 @@ class HasuapViewModel(
 
     fun updateSettings(transform: (TunnelSettings) -> TunnelSettings) {
         safeLaunch {
-            val next = transform(settings.value)
+            val next = transform(localVault.currentSnapshot().settings)
             repository.saveTunnelSettings(next)
-                .onFailure { emitMessage(it.localizedMessage ?: "Settings sync error") }
+                .onFailure { emitMessage(it.localizedMessage ?: "Settings save error") }
         }
     }
 
     fun updateAutoSelectSettings(transform: (TunnelSettings) -> TunnelSettings) {
         safeLaunch {
-            val current = settings.value
+            val current = localVault.currentSnapshot().settings
             val transformed = transform(current)
             val next = transformed.copy(
                 selectionMode = current.selectionMode,
@@ -2145,47 +2172,20 @@ class HasuapViewModel(
     }
 
     fun migrateLocalDataToCloud() {
-        if (!isCloudMode || _isMigratingLocal.value) return
+        val syncRepo = syncRepository ?: return
+        if (_isMigratingLocal.value) return
         safeLaunch {
             _isMigratingLocal.value = true
             try {
-                val snap = localVault.reloadFromDisk()
-                if (!snap.hasData) {
-                    _hasLocalDataToMigrate.value = false
-                    return@safeLaunch
-                }
-                // Map old local subscription IDs to newly created cloud document IDs
-                val subIdMap = mutableMapOf<String, String>()
-                snap.subscriptions.forEach { sub ->
-                    repository.addSubscription(sub.copy(id = "")).onSuccess { newId ->
-                        if (sub.id.isNotBlank()) subIdMap[sub.id] = newId
-                    }
-                }
-                var uploadedNodes = 0
-                if (snap.profiles.isNotEmpty()) {
-                    val remapped = snap.profiles.map { p ->
-                        p.copy(
-                            id = "",
-                            subscriptionId = p.subscriptionId?.let { subIdMap[it] ?: it }
-                        )
-                    }
-                    uploadedNodes = repository.addProfilesBatch(remapped).getOrDefault(0)
-                }
-                snap.routingRules.forEach { rule ->
-                    repository.addRoutingRule(rule.copy(id = ""))
-                }
-                if (snap.hasCustomSettings) {
-                    repository.saveTunnelSettings(snap.settings)
-                }
-                localVault.clearAllUserData()
-                _hasLocalDataToMigrate.value = false
-                LiveLogBuffer.i("Sync", "Migrated local vault to cloud ($uploadedNodes nodes)")
+                syncRepo.forcePushNow().getOrThrow()
+                val uploadedNodes = localVault.currentSnapshot().profiles.size
+                LiveLogBuffer.i("Sync", "Overwrote cloud backup with local vault ($uploadedNodes nodes)")
                 emitMessage(String.format(currentStrings().msgLocalMigrated, uploadedNodes))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                LiveLogBuffer.e("Sync", "Local migration failed: ${e.message}")
-                emitMessage(e.localizedMessage ?: "Migration error")
+                LiveLogBuffer.e("Sync", "Cloud upload failed (local data kept): ${e.message}")
+                emitMessage(e.localizedMessage ?: "Sync error")
             } finally {
                 _isMigratingLocal.value = false
             }

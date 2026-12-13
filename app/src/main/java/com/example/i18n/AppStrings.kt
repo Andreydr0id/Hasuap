@@ -34,7 +34,6 @@ interface AppStrings {
     // Nav
     val navHome: String
     val navProxies: String
-    val navTuning: String
     val navSettings: String
     // Dashboard
     val statusDisconnected: String
@@ -677,6 +676,57 @@ interface AppStrings {
     val autoPingMinSuffix: String
     val autoPingSummaryEvery: String
     val autoPingSummaryOff: String
+    // Setup Wizard
+    val wizardStepCounter: String
+    val wizardSkip: String
+    val wizardBack: String
+    val wizardNext: String
+    val wizardFinish: String
+    val wizardClose: String
+    val wizardWelcomeBadge: String
+    val wizardLangTitle: String
+    val wizardLangSubtitle: String
+    val wizardLangRuDesc: String
+    val wizardLangEnDesc: String
+    val wizardSelectedBadge: String
+    val wizardThemeTitle: String
+    val wizardThemeSubtitle: String
+    val wizardThemeSystemDesc: String
+    val wizardThemeLightDesc: String
+    val wizardThemeDarkDesc: String
+    val wizardThemePreviewPrimary: String
+    val wizardThemePreviewAccent: String
+    val wizardHwidTitle: String
+    val wizardHwidSubtitle: String
+    val wizardHwidSkipNote: String
+    val wizardHwidPreviewHint: String
+    val wizardAccountTitle: String
+    val wizardAccountSubtitle: String
+    val wizardAccountLocalTitle: String
+    val wizardAccountLocalDesc: String
+    val wizardAccountCloudTitle: String
+    val wizardAccountCloudDesc: String
+    val wizardAccountContinueLocal: String
+    val wizardAccountFinishSignedIn: String
+    val wizardAccountSignedInReady: String
+    val settingsWizardTitle: String
+    val settingsWizardDesc: String
+    // Settings Search & Bypass group
+    val settingsSearchPlaceholder: String
+    val settingsSearchEmpty: String
+    val settingsGroupBypass: String
+    val settingsTlsSummaryBasic: String
+    val settingsWarpOnSummary: String
+    val settingsWarpOffSummary: String
+    // In-app Settings User Guide
+    val settingsGuideTitle: String
+    val settingsGuideDesc: String
+    val settingsGuideIntro: String
+    val settingsGuideSearchPlaceholder: String
+    val settingsGuideSearchEmpty: String
+    val settingsGuideAllTab: String
+    val settingsGuideFaqTab: String
+    val settingsGuideOpenSectionBtn: String
 }
 
 object RussianStrings : AppStrings {
@@ -693,7 +743,6 @@ object RussianStrings : AppStrings {
     override val authErrorMissingConfig = "Конфигурация Google Sign-In не найдена (default_web_client_id)."
     override val navHome = "Главная"
     override val navProxies = "Серверы"
-    override val navTuning = "Трюки"
     override val navSettings = "Настройки"
     override val statusDisconnected = "Отключено"
     override val statusTesting = "Поиск лучшего сервера…"
@@ -1313,6 +1362,54 @@ object RussianStrings : AppStrings {
     override val autoPingMinSuffix = "м"
     override val autoPingSummaryEvery = "пинг каждые %d мин"
     override val autoPingSummaryOff = "автопинг выкл"
+    override val wizardStepCounter = "Шаг %d из %d"
+    override val wizardSkip = "Пропустить"
+    override val wizardBack = "Назад"
+    override val wizardNext = "Далее"
+    override val wizardFinish = "Начать работу"
+    override val wizardClose = "Закрыть"
+    override val wizardWelcomeBadge = "Быстрая настройка"
+    override val wizardLangTitle = "Выберите язык"
+    override val wizardLangSubtitle = "Интерфейс переключится мгновенно. Язык всегда можно изменить в настройках."
+    override val wizardLangRuDesc = "Полная русская локализация, подсказки и пресеты"
+    override val wizardLangEnDesc = "English interface for all protocols & tuning"
+    override val wizardSelectedBadge = "Выбрано"
+    override val wizardThemeTitle = "Тема оформления"
+    override val wizardThemeSubtitle = "Подберите комфортный стиль экрана и включите адаптацию цветов Material You."
+    override val wizardThemeSystemDesc = "Автоматически следует за темой Android"
+    override val wizardThemeLightDesc = "Светлая палитра с высокой читаемостью"
+    override val wizardThemeDarkDesc = "Тёмная палитра для ночи и экранов AMOLED"
+    override val wizardThemePreviewPrimary = "Защищено"
+    override val wizardThemePreviewAccent = "Самый быстрый"
+    override val wizardHwidTitle = "HWID для подписок"
+    override val wizardHwidSubtitle = "Некоторые панели ограничивают число устройств по заголовку x-hwid. Данные хранятся только на устройстве."
+    override val wizardHwidSkipNote = "Если ваши подписки не требуют привязку устройства, оставьте переключатель выключенным."
+    override val wizardHwidPreviewHint = "Предпросмотр HTTP-заголовков"
+    override val wizardAccountTitle = "Аккаунт и режим работы"
+    override val wizardAccountSubtitle = "Hasuap работает полностью локально без регистрации. Войдите в Google только если нужна облачная синхронизация."
+    override val wizardAccountLocalTitle = "Локальный режим (без аккаунта)"
+    override val wizardAccountLocalDesc = "Серверы, подписки и правила остаются только на этом устройстве. Войти в аккаунт можно в любой момент."
+    override val wizardAccountCloudTitle = "Вход через Google + Cloud Firestore"
+    override val wizardAccountCloudDesc = "Изолированная облачная синхронизация серверов, подписок и правил между устройствами."
+    override val wizardAccountContinueLocal = "Продолжить без аккаунта"
+    override val wizardAccountFinishSignedIn = "Готово, перейти в приложение"
+    override val wizardAccountSignedInReady = "Облачная синхронизация готова"
+    override val settingsWizardTitle = "Мастер настройки"
+    override val settingsWizardDesc = "Язык, тема, HWID и аккаунт в одном пошаговом мастере"
+    override val settingsSearchPlaceholder = "Поиск по настройкам…"
+    override val settingsSearchEmpty = "По запросу «%s» ничего не найдено"
+    override val settingsGroupBypass = "Обход блокировок и пресеты"
+    override val settingsTlsSummaryBasic = "Базовый uTLS (%s)"
+    override val settingsWarpOnSummary = "Вкл • %s • %s"
+    override val settingsWarpOffSummary = "Выкл • Cloudflare WireGuard"
+    override val settingsGuideTitle = "Инструкция по настройкам"
+    override val settingsGuideDesc = "Простой разбор всех разделов, переключателей и частых вопросов"
+    override val settingsGuideIntro = "Понятная шпаргалка: что делает каждый пункт, когда его включать и как быстро решить частые проблемы."
+    override val settingsGuideSearchPlaceholder = "Поиск по инструкции (MTU, пинг, банк, WARP)…"
+    override val settingsGuideSearchEmpty = "В инструкции ничего не найдено по запросу «%s»"
+    override val settingsGuideAllTab = "Все разделы"
+    override val settingsGuideFaqTab = "Частые вопросы"
+    override val settingsGuideOpenSectionBtn = "Перейти в раздел"
 }
 
 object EnglishStrings : AppStrings {
@@ -1329,7 +1426,6 @@ object EnglishStrings : AppStrings {
     override val authErrorMissingConfig = "Google Sign-In configuration missing (default_web_client_id)."
     override val navHome = "Home"
     override val navProxies = "Proxies"
-    override val navTuning = "Tuning"
     override val navSettings = "Settings"
     override val statusDisconnected = "Disconnected"
     override val statusTesting = "Selecting best server…"
@@ -1949,6 +2045,54 @@ object EnglishStrings : AppStrings {
     override val autoPingMinSuffix = "m"
     override val autoPingSummaryEvery = "ping every %d min"
     override val autoPingSummaryOff = "auto-ping off"
+    override val wizardStepCounter = "Step %d of %d"
+    override val wizardSkip = "Skip"
+    override val wizardBack = "Back"
+    override val wizardNext = "Next"
+    override val wizardFinish = "Get Started"
+    override val wizardClose = "Close"
+    override val wizardWelcomeBadge = "Quick Setup"
+    override val wizardLangTitle = "Choose language"
+    override val wizardLangSubtitle = "The interface updates immediately. You can change the language anytime in Settings."
+    override val wizardLangRuDesc = "Полная русская локализация, подсказки и пресеты"
+    override val wizardLangEnDesc = "Clean English UI for all protocols & tuning"
+    override val wizardSelectedBadge = "Selected"
+    override val wizardThemeTitle = "Theme & appearance"
+    override val wizardThemeSubtitle = "Pick a comfortable visual style and optionally adapt colors to your wallpaper."
+    override val wizardThemeSystemDesc = "Follows your Android system appearance"
+    override val wizardThemeLightDesc = "Crisp daylight surface palette"
+    override val wizardThemeDarkDesc = "Low-glare dark palette for night & AMOLED"
+    override val wizardThemePreviewPrimary = "Protected"
+    override val wizardThemePreviewAccent = "Fastest"
+    override val wizardHwidTitle = "Subscription HWID"
+    override val wizardHwidSubtitle = "Some panels limit devices using the x-hwid header. These settings stay strictly on your device."
+    override val wizardHwidSkipNote = "Leave this off if your subscriptions do not require device binding."
+    override val wizardHwidPreviewHint = "HTTP headers preview"
+    override val wizardAccountTitle = "Account & sync mode"
+    override val wizardAccountSubtitle = "Hasuap works completely locally with zero account required. Sign in with Google only if you want cloud sync."
+    override val wizardAccountLocalTitle = "Local mode (no account)"
+    override val wizardAccountLocalDesc = "Servers, subscriptions, and routing rules stay strictly on this device. You can sign in later anytime."
+    override val wizardAccountCloudTitle = "Google Sign-In + Cloud Firestore"
+    override val wizardAccountCloudDesc = "Isolated cloud backup and sync for your servers, subscriptions, and rules across devices."
+    override val wizardAccountContinueLocal = "Continue without account"
+    override val wizardAccountFinishSignedIn = "Done, open Hasuap"
+    override val wizardAccountSignedInReady = "Cloud sync active"
+    override val settingsWizardTitle = "Setup Wizard"
+    override val settingsWizardDesc = "Language, theme, HWID & account step by step"
+    override val settingsSearchPlaceholder = "Search settings…"
+    override val settingsSearchEmpty = "No settings match \"%s\""
+    override val settingsGroupBypass = "Bypass & Presets"
+    override val settingsTlsSummaryBasic = "Standard uTLS (%s)"
+    override val settingsWarpOnSummary = "On • %s • %s"
+    override val settingsWarpOffSummary = "Off • Cloudflare WireGuard"
+    override val settingsGuideTitle = "Settings User Guide"
+    override val settingsGuideDesc = "Plain-language guide to every option, preset, and FAQ"
+    override val settingsGuideIntro = "Quick human-friendly reference: what each toggle does, when to enable it, and answers to common issues."
+    override val settingsGuideSearchPlaceholder = "Search guide (MTU, ping, WARP, banks)…"
+    override val settingsGuideSearchEmpty = "No guide entries match \"%s\""
+    override val settingsGuideAllTab = "All chapters"
+    override val settingsGuideFaqTab = "FAQ"
+    override val settingsGuideOpenSectionBtn = "Open section"
 }
 
 fun stringsFor(language: AppLanguage): AppStrings =

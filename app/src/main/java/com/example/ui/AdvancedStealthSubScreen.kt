@@ -108,6 +108,7 @@ internal fun AdvancedStealthSubScreen(
     onApplyRootDozeWhitelist: (Boolean) -> Unit,
     onApplyRootBgUnrestricted: (Boolean) -> Unit,
     onApplyRootOomNow: () -> Unit,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -150,25 +151,11 @@ internal fun AdvancedStealthSubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Text(
-                    text = strings.stealthSettingsTitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            navigationIcon = {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("stealth_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = strings.close
-                    )
-                }
-            }
+        SettingsSubScreenTopBar(
+            title = strings.stealthSettingsTitle,
+            showBackButton = showBackButton,
+            onBack = onBack,
+            backTestTag = "stealth_back_button"
         )
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {

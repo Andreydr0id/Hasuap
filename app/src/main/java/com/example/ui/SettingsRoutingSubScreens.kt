@@ -91,6 +91,7 @@ internal fun RoutingSettingsSubScreen(
     onAddRule: (RoutingRule) -> Unit,
     onToggleRule: (RoutingRule) -> Unit,
     onDeleteRule: (RoutingRule) -> Unit,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -111,13 +112,11 @@ internal fun RoutingSettingsSubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.settingsItemRoutingTitle) },
-            navigationIcon = {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("routing_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            },
+        SettingsSubScreenTopBar(
+            title = strings.settingsItemRoutingTitle,
+            showBackButton = showBackButton,
+            onBack = onBack,
+            backTestTag = "routing_back_button",
             actions = {
                 IconButton(
                     onClick = { showAddRuleDialog = true },
@@ -344,6 +343,7 @@ internal fun SplitTunnelSubScreen(
     onUpdateSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
     onLoadInstalledApps: () -> Unit,
     onToggleSplitPackage: (String) -> Unit,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -386,23 +386,16 @@ internal fun SplitTunnelSubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Text(
-                    text = if (settings.splitModeEnum == SplitTunnelMode.ALL) {
-                        strings.settingsItemAppsTitle
-                    } else {
-                        "${strings.settingsItemAppsTitle} (${selectedSet.size})"
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            navigationIcon = {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("split_tunnel_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            }
+        val title = if (settings.splitModeEnum == SplitTunnelMode.ALL) {
+            strings.settingsItemAppsTitle
+        } else {
+            "${strings.settingsItemAppsTitle} (${selectedSet.size})"
+        }
+        SettingsSubScreenTopBar(
+            title = title,
+            showBackButton = showBackButton,
+            onBack = onBack,
+            backTestTag = "split_tunnel_back_button"
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {

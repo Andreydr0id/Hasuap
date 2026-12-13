@@ -82,6 +82,7 @@ internal fun AutoSelectSettingsSubScreen(
     onSaveAutoSelectSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
     onSavePingAutoRefresh: (Boolean, Int) -> Unit = { _, _ -> },
     onAutoPickForService: (serviceId: String, customUrl: String) -> Unit = { _, _ -> },
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -172,13 +173,11 @@ internal fun AutoSelectSettingsSubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.autoSelectSettingsTitle) },
-            navigationIcon = {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("autoselect_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            }
+        SettingsSubScreenTopBar(
+            title = strings.autoSelectSettingsTitle,
+            showBackButton = showBackButton,
+            onBack = onBack,
+            backTestTag = "autoselect_back_button"
         )
 
         Box(

@@ -122,6 +122,7 @@ internal fun HwidSettingsSubScreen(
     hwidConfig: HwidConfig,
     onUpdateHwid: ((HwidConfig) -> HwidConfig) -> Unit,
     onRegenerateHwid: () -> Unit,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -152,13 +153,11 @@ internal fun HwidSettingsSubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.hwidTitle) },
-            navigationIcon = {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("hwid_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            }
+        SettingsSubScreenTopBar(
+            title = strings.hwidTitle,
+            showBackButton = showBackButton,
+            onBack = onBack,
+            backTestTag = "hwid_back_button"
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -474,6 +473,7 @@ internal fun CoreNetworkSubScreen(
     onCoreEngineChange: (CoreEnginePreference) -> Unit,
     onUpdateSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
     onOpenAutoSelect: (() -> Unit)? = null,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -486,13 +486,11 @@ internal fun CoreNetworkSubScreen(
     var mtu by remember(settings.mtu) { mutableStateOf(settings.mtu.toString()) }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.coreNetworkTitle) },
-            navigationIcon = {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("core_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            }
+        SettingsSubScreenTopBar(
+            title = strings.coreNetworkTitle,
+            showBackButton = showBackButton,
+            onBack = onBack,
+            backTestTag = "core_back_button"
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -738,19 +736,17 @@ internal fun BackupSubScreen(
     onExportUriBase64: () -> Unit,
     onExportZipBackup: () -> Unit,
     onImportBackupFile: () -> Unit,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.exportTitle) },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            }
+        SettingsSubScreenTopBar(
+            title = strings.exportTitle,
+            showBackButton = showBackButton,
+            onBack = onBack
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -841,6 +837,7 @@ internal fun AccountSubScreen(
     onSignOut: () -> Unit,
     onMigrateLocalToCloud: () -> Unit,
     onClearData: () -> Unit,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -887,13 +884,10 @@ internal fun AccountSubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.settingsGroupAccount) },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            }
+        SettingsSubScreenTopBar(
+            title = strings.settingsGroupAccount,
+            showBackButton = showBackButton,
+            onBack = onBack
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -1194,6 +1188,7 @@ internal fun AccountSubScreen(
 @Composable
 internal fun LiveLogsSubScreen(
     logs: List<LogEntry>,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     onClear: () -> Unit,
     onExport: () -> Unit,
@@ -1228,13 +1223,10 @@ internal fun LiveLogsSubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.liveLogsTitle) },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            },
+        SettingsSubScreenTopBar(
+            title = strings.liveLogsTitle,
+            showBackButton = showBackButton,
+            onBack = onBack,
             actions = {
                 IconButton(onClick = { paused = !paused }) {
                     Icon(
@@ -1341,6 +1333,7 @@ internal fun LiveLogsSubScreen(
 @Composable
 internal fun JsonInspectorSubScreen(
     compiled: CompiledSingBoxResult,
+    showBackButton: Boolean = true,
     onBack: () -> Unit,
     onExport: () -> Unit,
     onNotify: (String) -> Unit,
@@ -1350,13 +1343,10 @@ internal fun JsonInspectorSubScreen(
     val clipboard = LocalClipboardManager.current
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(strings.jsonInspectorTitle) },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.close)
-                }
-            },
+        SettingsSubScreenTopBar(
+            title = strings.jsonInspectorTitle,
+            showBackButton = showBackButton,
+            onBack = onBack,
             actions = {
                 IconButton(onClick = {
                     clipboard.setText(AnnotatedString(compiled.json))

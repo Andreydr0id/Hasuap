@@ -18,7 +18,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -37,11 +44,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +72,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -98,9 +104,9 @@ import com.example.ui.QrScannerDialog
 import com.example.ui.ServiceServerPickerSheet
 import com.example.ui.SettingsScreen
 import com.example.ui.SettingsSection
+import com.example.ui.SetupWizardScreen
 import com.example.ui.TileEditorSheet
 import com.example.ui.TileEditorTab
-import com.example.ui.TuningScreen
 import com.example.ui.theme.HasuapTheme
 import com.example.viewmodel.HasuapViewModel
 import com.example.vpn.HasuapQuickSettingsTileService
@@ -142,11 +148,15 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val prefsRepo = remember { PreferencesRepository(applicationContext) }
-            val localPrefs by prefsRepo.prefs.collectAsStateWithLifecycle(initialValue = LocalAppPrefs())
+            val loadedPrefs by prefsRepo.prefs.collectAsStateWithLifecycle(initialValue = null)
+            val localPrefs = loadedPrefs ?: LocalAppPrefs()
             val deepLink by pendingDeepLink.collectAsStateWithLifecycle()
             val tileConnectPending by pendingTileConnect.collectAsStateWithLifecycle()
-            val scope = rememberCoroutineScope()
             var crashReport by remember { mutableStateOf(previousCrash) }
+
+            LaunchedEffect(Unit) {
+                prefsRepo.ensureHwidInitialized()
+            }
 
             LaunchedEffect(localPrefs.stealth.excludeFromRecents) {
                 runCatching {
@@ -196,14 +206,24 @@ class MainActivity : ComponentActivity() {
                     themeMode = localPrefs.themeMode,
                     dynamicColor = localPrefs.dynamicColor
                 ) {
-                    CompositionLocalProvider(LocalStrings provides stringsFor(localPrefs.language)) {
-                        HasuapRoot(
-                            prefsRepo = prefsRepo,
-                            pendingDeepLink = deepLink,
-                            onConsumeDeepLink = { pendingDeepLink.value = null },
-                            pendingTileConnect = tileConnectPending,
-                            onConsumeTileConnect = { pendingTileConnect.value = false }
+                    val readyPrefs = loadedPrefs
+                    if (readyPrefs == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
                         )
+                    } else {
+                        CompositionLocalProvider(LocalStrings provides stringsFor(readyPrefs.language)) {
+                            HasuapRoot(
+                                prefsRepo = prefsRepo,
+                                localPrefs = readyPrefs,
+                                pendingDeepLink = deepLink,
+                                onConsumeDeepLink = { pendingDeepLink.value = null },
+                                pendingTileConnect = tileConnectPending,
+                                onConsumeTileConnect = { pendingTileConnect.value = false }
+                            )
+                        }
                     }
                 }
             }
@@ -274,6 +294,7 @@ private data class NavTab(
 @Composable
 private fun HasuapRoot(
     prefsRepo: PreferencesRepository,
+    localPrefs: LocalAppPrefs,
     pendingDeepLink: String?,
     onConsumeDeepLink: () -> Unit,
     pendingTileConnect: Boolean,
@@ -295,28 +316,60 @@ private fun HasuapRoot(
     }
 
     // No automatic sign-in at startup: users launch directly in local mode unless
-    // they already hold an active session or manually sign in via Settings -> Account.
+    // they already hold an active session or manually sign in via Setup Wizard / Settings.
     val user = currentUser
     val sessionKey = user?.uid ?: "local"
-    key(sessionKey) {
-        HasuapApp(
-            user = user,
-            sessionKey = sessionKey,
-            prefsRepo = prefsRepo,
-            pendingDeepLink = pendingDeepLink,
-            onConsumeDeepLink = onConsumeDeepLink,
-            pendingTileConnect = pendingTileConnect,
-            onConsumeTileConnect = onConsumeTileConnect,
-            onAuthSuccess = {
-                currentUser = firebaseAuth?.currentUser
-            },
-            onSignOut = {
-                HasuapVpnService.stop(context.applicationContext)
-                AuthManager.signOut(credentialManager, scope) {
-                    currentUser = null
-                }
+    val showWizard = !localPrefs.setupCompleted
+
+    val handleSignOut: () -> Unit = {
+        HasuapVpnService.stop(context.applicationContext)
+        AuthManager.signOut(credentialManager, scope) {
+            currentUser = null
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (localPrefs.setupCompleted) {
+            key(sessionKey) {
+                HasuapApp(
+                    user = user,
+                    sessionKey = sessionKey,
+                    prefsRepo = prefsRepo,
+                    pendingDeepLink = pendingDeepLink,
+                    onConsumeDeepLink = onConsumeDeepLink,
+                    pendingTileConnect = pendingTileConnect,
+                    onConsumeTileConnect = onConsumeTileConnect,
+                    onAuthSuccess = {
+                        currentUser = firebaseAuth?.currentUser
+                    },
+                    onSignOut = handleSignOut
+                )
             }
-        )
+        }
+
+        AnimatedVisibility(
+            visible = showWizard,
+            enter = fadeIn() + slideInVertically { it / 16 },
+            exit = fadeOut() + slideOutVertically { it / 16 }
+        ) {
+            SetupWizardScreen(
+                user = user,
+                localPrefs = localPrefs,
+                isRevisitMode = false,
+                onLanguageChange = { lang -> scope.launch { prefsRepo.setLanguage(lang) } },
+                onThemeModeChange = { mode -> scope.launch { prefsRepo.setThemeMode(mode) } },
+                onDynamicColorChange = { enabled -> scope.launch { prefsRepo.setDynamicColor(enabled) } },
+                onUpdateHwid = { transform -> scope.launch { prefsRepo.updateHwid(transform) } },
+                onRegenerateHwid = { scope.launch { prefsRepo.regenerateHwid() } },
+                onAuthSuccess = { currentUser = firebaseAuth?.currentUser },
+                onSignOut = handleSignOut,
+                onFinish = {
+                    if (!localPrefs.setupCompleted) {
+                        scope.launch { prefsRepo.setSetupCompleted(true) }
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -407,7 +460,6 @@ private fun HasuapApp(
     val updateState by vm.updateState.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var requestedTuningTab by remember { mutableStateOf<Int?>(null) }
     var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showDashboardQrScanner by remember { mutableStateOf(false) }
@@ -522,7 +574,6 @@ private fun HasuapApp(
     val navTabs = listOf(
         NavTab("nav_home", strings.navHome, Icons.Rounded.Home, Icons.Outlined.Home),
         NavTab("nav_proxies", strings.navProxies, Icons.Rounded.Dns, Icons.Outlined.Dns),
-        NavTab("nav_tuning", strings.navTuning, Icons.Rounded.Tune, Icons.Outlined.Tune),
         NavTab("nav_settings", strings.navSettings, Icons.Rounded.Settings, Icons.Outlined.Settings)
     )
 
@@ -666,10 +717,13 @@ private fun HasuapApp(
                         },
                         onOpenQrScanner = { showDashboardQrScanner = true },
                         onOpenProxies = { selectedTab = 1 },
-                        onOpenTuning = { selectedTab = 2 },
+                        onOpenTuning = {
+                            requestedSettingsSection = SettingsSection.PRESETS
+                            selectedTab = 2
+                        },
                         onOpenAccount = {
                             requestedSettingsSection = SettingsSection.ACCOUNT
-                            selectedTab = 3
+                            selectedTab = 2
                         },
                         onToggleQuickTileId = { tileId ->
                             vm.toggleQuickTileById(tileId) { intent ->
@@ -695,7 +749,7 @@ private fun HasuapApp(
                         onSelectPureWarp = vm::selectPureWarp,
                         onRegisterWarp = vm::registerWarpAccount,
                         onOpenWarpSettings = {
-                            requestedTuningTab = 2
+                            requestedSettingsSection = SettingsSection.WARP
                             selectedTab = 2
                         },
                         onPingAll = vm::pingAllProfiles,
@@ -722,27 +776,15 @@ private fun HasuapApp(
                         modifier = Modifier.weight(1f)
                     )
 
-                    2 -> TuningScreen(
-                        settings = settings,
-                        isRegisteringWarp = isRegisteringWarp,
-                        isScanningWarp = isScanningWarp,
-                        warpScanResults = warpScanResults,
-                        onApplyPreset = vm::applyIncyPreset,
-                        onUpdateSettings = vm::updateSettings,
-                        onRegisterWarp = vm::registerWarpAccount,
-                        onScanWarpEndpoints = vm::scanWarpEndpoints,
-                        onSaveWarpAsNode = vm::saveWarpAsNode,
-                        requestedTab = requestedTuningTab,
-                        onConsumeRequestedTab = { requestedTuningTab = null },
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    3 -> SettingsScreen(
+                    2 -> SettingsScreen(
                         user = user,
                         localPrefs = localPrefs,
                         settings = settings,
                         profiles = profiles,
                         isPingingAll = isPingingAll,
+                        isRegisteringWarp = isRegisteringWarp,
+                        isScanningWarp = isScanningWarp,
+                        warpScanResults = warpScanResults,
                         routingRules = routingRules,
                         installedApps = installedApps,
                         coreStatus = coreStatus,
@@ -754,7 +796,11 @@ private fun HasuapApp(
                         isRunningRootAction = isRunningRootAction,
                         requestedSection = requestedSettingsSection,
                         onConsumeRequestedSection = { requestedSettingsSection = null },
+                        onApplyPreset = vm::applyIncyPreset,
                         onUpdateSettings = vm::updateSettings,
+                        onRegisterWarp = vm::registerWarpAccount,
+                        onScanWarpEndpoints = vm::scanWarpEndpoints,
+                        onSaveWarpAsNode = vm::saveWarpAsNode,
                         onSaveAutoSelectSettings = vm::updateAutoSelectSettings,
                         onSavePingAutoRefresh = vm::setPingAutoRefresh,
                         onAutoPickForService = { serviceId, customUrl ->

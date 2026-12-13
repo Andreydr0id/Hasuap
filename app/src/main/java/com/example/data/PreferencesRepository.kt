@@ -204,7 +204,8 @@ data class LocalAppPrefs(
     val quickSetupTileIds: List<String>? = null,
     val serviceTileIds: List<String>? = null,
     val customQuickTiles: List<CustomQuickTile> = emptyList(),
-    val customServiceTiles: List<CustomServiceTile> = emptyList()
+    val customServiceTiles: List<CustomServiceTile> = emptyList(),
+    val setupCompleted: Boolean = false
 ) {
     val sanitizedPingAutoRefreshMinutes: Int
         get() = pingAutoRefreshMinutes.coerceIn(MIN_PING_AUTO_REFRESH_MIN, MAX_PING_AUTO_REFRESH_MIN)
@@ -271,6 +272,7 @@ class PreferencesRepository(private val context: Context) {
         val SERVICE_CHECK_TILES = stringPreferencesKey("service_check_tiles")
         val CUSTOM_QUICK_TILES = stringPreferencesKey("custom_quick_tiles")
         val CUSTOM_SERVICE_TILES = stringPreferencesKey("custom_service_tiles")
+        val SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
     }
 
     private fun readStealth(p: Preferences): StealthKeepAliveConfig = StealthKeepAliveConfig(
@@ -320,7 +322,8 @@ class PreferencesRepository(private val context: Context) {
                 quickSetupTileIds = TileOrderManager.decodeTileCsv(p[Keys.QUICK_SETUP_TILES]),
                 serviceTileIds = TileOrderManager.decodeTileCsv(p[Keys.SERVICE_CHECK_TILES]),
                 customQuickTiles = TileOrderManager.decodeCustomQuickTiles(p[Keys.CUSTOM_QUICK_TILES]),
-                customServiceTiles = TileOrderManager.decodeCustomServiceTiles(p[Keys.CUSTOM_SERVICE_TILES])
+                customServiceTiles = TileOrderManager.decodeCustomServiceTiles(p[Keys.CUSTOM_SERVICE_TILES]),
+                setupCompleted = p[Keys.SETUP_COMPLETED] ?: false
             )
         }
 
@@ -344,6 +347,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setDynamicColor(enabled: Boolean) {
         safeEdit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setSetupCompleted(completed: Boolean) {
+        safeEdit { it[Keys.SETUP_COMPLETED] = completed }
     }
 
     suspend fun setSelectedProfileId(id: String?) {

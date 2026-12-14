@@ -27,6 +27,7 @@ import com.example.model.CustomServiceTile
 import com.example.model.CustomTileIcon
 import com.example.model.IncyPreset
 import com.example.model.ProtocolType
+import com.example.model.ProxySpeedResult
 import com.example.model.QuickSetupTileId
 import com.example.model.RoutingRule
 import com.example.model.RuleAction
@@ -910,12 +911,32 @@ class HasuapCoreTest {
 
         val fbObj = byTag["fallback"]!!
         assertEquals(450, fbObj.getInt("tolerance"))
+        assertEquals("30m", fbObj.getString("idle_timeout"))
         assertTrue(fbObj.getBoolean("interrupt_exist_connections"))
         val fbList = (0 until fbObj.getJSONArray("outbounds").length()).map {
             fbObj.getJSONArray("outbounds").getString(it)
         }
         assertEquals("DE Frankfurt", fbList.first())
         assertFalse("INFO Expire 2026" in fbList)
+
+        // Verify reverse tag mapping and safe failover when favorite node timed out
+        assertTrue(compiled.profileIdByTag.values.containsAll(listOf("n_de", "n_fi", "n_nl")))
+        val deadFav = favFi.copy(lastPingMs = LatencyProber.PING_TIMEOUT)
+        val failoverCompiled = SingBoxConfigCompiler.compile(
+            profiles = listOf(deadFav, fastDe),
+            selectedProfileId = null,
+            settings = favSettings,
+            rules = emptyList()
+        )
+        val failoverOutbounds = JSONObject(failoverCompiled.json).getJSONArray("outbounds")
+        val failoverAuto = (0 until failoverOutbounds.length())
+            .map { failoverOutbounds.getJSONObject(it) }
+            .first { it.getString("tag") == "auto" }
+            .getJSONArray("outbounds")
+        val failoverIds = (0 until failoverAuto.length()).map {
+            failoverCompiled.profileIdByTag[failoverAuto.getString(it)]
+        }
+        assertEquals(listOf("n_de"), failoverIds)
     }
 
     @Test
@@ -1465,5 +1486,29 @@ class HasuapCoreTest {
                 dropCheckIntervalSec = 25
             )
         }
+    }
+
+    @Test
+    fun localVault_persistsAndRestoresLastSpeedKbps() = runBlocking<Unit> {
+        val ctx = RuntimeEnvironment.getApplication()
+        val vault = LocalVaultRepository(ctx)
+        val node = VpnProfile(
+            id = "speed_persist_1",
+            name = "DE Speed Node",
+            protocol = ProtocolType.VLESS.key,
+            address = "de.example.com",
+            port = 443,
+            uuid = "550e8400-e29b-41d4-a716-446655440000"
+        )
+        val assignedId = vault.addProfile(node).getOrThrow()
+        vault.updateProfileSpeedsBatch(
+            mapOf(assignedId to ProxySpeedResult(pingMs = 48, speedKbps = 64_500))
+        )
+
+        val reloaded = vault.reloadFromDisk()
+        val saved = reloaded.profiles.firstOrNull { it.id == assignedId }
+        assertNotNull(saved)
+        assertEquals(48, saved!!.lastPingMs)
+        assertEquals(64_500, saved.lastSpeedKbps)
     }
 }

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import com.example.R
 import com.example.core.UriParser
+import com.example.model.ProxySpeedResult
 import com.example.model.RoutingRule
 import com.example.model.Subscription
 import com.example.model.TunnelSettings
@@ -303,6 +304,62 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
         }
     }
 
+    override suspend fun updateProfileSpeed(
+        profileId: String,
+        pingMs: Int,
+        speedKbps: Int
+    ): Result<Unit> {
+        var path = "users/unauthenticated/profiles/$profileId"
+        return try {
+            val uid = requireUserId()
+            if (profileId.isBlank()) return Result.success(Unit)
+            val ref = profilesCol(uid).document(profileId)
+            path = ref.path
+            val updates = buildMap<String, Any> {
+                if (pingMs != -1) put("lastPingMs", pingMs.coerceIn(-2, 60000))
+                val clampedSpeed = speedKbps.coerceIn(-2, 5_000_000)
+                if (clampedSpeed != -1) put("lastSpeedKbps", clampedSpeed)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateProfileSpeedsBatch(results: Map<String, ProxySpeedResult>): Result<Unit> {
+        var path = "users/unauthenticated/profiles"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid/profiles"
+            results.entries.filter { it.key.isNotBlank() }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (id, res) ->
+                    val updates = buildMap<String, Any> {
+                        if (res.pingMs != -1) put("lastPingMs", res.pingMs.coerceIn(-2, 60000))
+                        val clampedSpeed = res.speedKbps.coerceIn(-2, 5_000_000)
+                        if (clampedSpeed != -1) put("lastSpeedKbps", clampedSpeed)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    if (updates.size > 1) {
+                        batch.update(profilesCol(uid).document(id), updates)
+                    }
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun toggleFavorite(profileId: String, favorite: Boolean): Result<Unit> {
         var path = "users/unauthenticated/profiles/$profileId"
         return try {
@@ -424,6 +481,46 @@ class FirestoreRepository(private val db: FirebaseFirestore) : HasuapDataReposit
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateSubscription(sub: Subscription): Result<Unit> {
+        var path = "users/unauthenticated/subscriptions/${sub.id}"
+        return try {
+            val uid = requireUserId()
+            require(sub.id.isNotBlank())
+            require(sub.url.trim().length >= 8) { "Valid subscription URL required" }
+            val ref = subscriptionsCol(uid).document(sub.id)
+            path = ref.path
+            ref.update(sub.toUpdateMap()).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun setSubscriptionEnabled(subscriptionId: String, enabled: Boolean): Result<Unit> {
+        var path = "users/unauthenticated/subscriptions/$subscriptionId"
+        return try {
+            val uid = requireUserId()
+            require(subscriptionId.isNotBlank())
+            val ref = subscriptionsCol(uid).document(subscriptionId)
+            path = ref.path
+            ref.update(
+                mapOf(
+                    "enabled" to enabled,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

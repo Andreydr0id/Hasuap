@@ -81,6 +81,8 @@ service cloud.firestore {
       return data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
              data.url is string && data.url.size() >= 8 && data.url.size() <= 2048 &&
              data.autoUpdateHours is int && data.autoUpdateHours >= 0 && data.autoUpdateHours <= 720 &&
+             (!('enabled' in data) || data.enabled is bool) &&
+             isOptionalString(data, 'webPageUrl', 2048) &&
              data.uploadBytes is int && data.uploadBytes >= 0 &&
              data.downloadBytes is int && data.downloadBytes >= 0 &&
              data.totalBytes is int && data.totalBytes >= 0 &&
@@ -249,9 +251,9 @@ service cloud.firestore {
                            'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'name', 'url', 'autoUpdateHours', 'uploadBytes', 'downloadBytes',
-                           'totalBytes', 'expireEpochSec', 'nodeCount', 'lastUpdatedEpochSec',
-                           'createdAt', 'updatedAt'
+                           'name', 'url', 'autoUpdateHours', 'enabled', 'webPageUrl',
+                           'uploadBytes', 'downloadBytes', 'totalBytes', 'expireEpochSec',
+                           'nodeCount', 'lastUpdatedEpochSec', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidSubscription(incoming());
 
@@ -260,15 +262,22 @@ service cloud.firestore {
                          isValidId(subId) &&
                          isValidSubscription(incoming()) &&
                          incoming().createdAt == existing().createdAt && (
+                           // Action: Toggle enabled state
+                           incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt']) ||
                            // Action: Refresh subscription telemetry
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'uploadBytes', 'downloadBytes', 'totalBytes', 'expireEpochSec',
+                             'nodeCount', 'lastUpdatedEpochSec', 'webPageUrl', 'updatedAt'
+                           ]) ||
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'uploadBytes', 'downloadBytes', 'totalBytes', 'expireEpochSec',
                              'nodeCount', 'lastUpdatedEpochSec', 'updatedAt'
                            ]) ||
                            // Action: Edit subscription details
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'name', 'url', 'autoUpdateHours', 'uploadBytes', 'downloadBytes',
-                             'totalBytes', 'expireEpochSec', 'nodeCount', 'lastUpdatedEpochSec', 'updatedAt'
+                             'name', 'url', 'autoUpdateHours', 'enabled', 'webPageUrl',
+                             'uploadBytes', 'downloadBytes', 'totalBytes', 'expireEpochSec',
+                             'nodeCount', 'lastUpdatedEpochSec', 'updatedAt'
                            ])
                          );
 

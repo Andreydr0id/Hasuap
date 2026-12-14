@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import com.example.core.SplitTunnelSearchHelper
 import com.example.i18n.LocalStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,6 +82,7 @@ import com.example.model.RuleAction
 import com.example.model.RuleMatchType
 import com.example.model.SplitTunnelMode
 import com.example.model.TunnelSettings
+import com.example.ui.theme.LocalHorizontalMargin
 import com.example.ui.theme.MonoTextStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -128,11 +131,12 @@ internal fun RoutingSettingsSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // Quick Routing Flags
@@ -348,9 +352,9 @@ internal fun SplitTunnelSubScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
+    val sideMargin = LocalHorizontalMargin.current
     val selectedSet = remember(settings.splitTunnelPackages) { settings.splitTunnelPackages.toSet() }
     var query by remember { mutableStateOf("") }
-    var manualPkg by remember { mutableStateOf("") }
     var showSystemApps by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -369,20 +373,24 @@ internal fun SplitTunnelSubScreen(
         extras + installedApps
     }
 
+    val knownPkgSet = remember(mergedApps) {
+        mergedApps.mapTo(HashSet()) { it.packageName }
+    }
+
     val filtered = remember(mergedApps, query, selectedSet, showSystemApps) {
-        val q = query.trim().lowercase()
-        mergedApps
-            .filter { app ->
-                val matchesSystem = showSystemApps || !app.isSystem || app.packageName in selectedSet
-                val matchesQuery = q.isEmpty() ||
-                    app.label.lowercase().contains(q) ||
-                    app.packageName.lowercase().contains(q)
-                matchesSystem && matchesQuery
-            }
-            .sortedWith(
-                compareByDescending<InstalledAppInfo> { it.packageName in selectedSet }
-                    .thenBy { it.label.lowercase() }
-            )
+        SplitTunnelSearchHelper.filterApps(
+            apps = mergedApps,
+            selectedSet = selectedSet,
+            query = query,
+            showSystemApps = showSystemApps
+        )
+    }
+
+    val directAddPkg = remember(query, knownPkgSet) {
+        SplitTunnelSearchHelper.directAddCandidate(
+            query = query,
+            knownPackages = knownPkgSet
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -402,11 +410,11 @@ internal fun SplitTunnelSubScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp)
+                    .widthIn(max = 800.dp)
             ) {
-                // Mode selector card
+                // Mode selector + unified search (app name, package name, or numeric ID)
                 Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = sideMargin, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -437,39 +445,33 @@ internal fun SplitTunnelSubScreen(
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
-                            placeholder = { Text(strings.splitSearchApps) },
+                            placeholder = {
+                                Text(
+                                    text = strings.splitSearchApps,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { query = "" },
+                                        modifier = Modifier.testTag("split_search_clear_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = strings.close
+                                        )
+                                    }
+                                }
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("split_search_input")
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = manualPkg,
-                                onValueChange = { manualPkg = it.trim() },
-                                placeholder = { Text(strings.splitAddPackage) },
-                                singleLine = true,
-                                textStyle = MonoTextStyle,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("split_manual_package_input")
-                            )
-                            FilledTonalButton(
-                                enabled = manualPkg.contains("."),
-                                onClick = {
-                                    onToggleSplitPackage(manualPkg)
-                                    manualPkg = ""
-                                },
-                                modifier = Modifier.testTag("split_manual_add_button")
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = strings.splitAddPackage, modifier = Modifier.size(18.dp))
-                            }
-                        }
                         Surface(
                             onClick = { showSystemApps = !showSystemApps },
                             shape = RoundedCornerShape(12.dp),
@@ -504,6 +506,43 @@ internal fun SplitTunnelSubScreen(
                                 )
                             }
                         }
+                        if (directAddPkg != null) {
+                            Surface(
+                                onClick = {
+                                    onToggleSplitPackage(directAddPkg)
+                                    query = ""
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("split_manual_add_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = strings.splitAddPackage,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = String.format(strings.splitAddPackageInline, directAddPkg),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -512,7 +551,7 @@ internal fun SplitTunnelSubScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                            .padding(horizontal = sideMargin, vertical = 16.dp),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         SubScreenBlockCard {
@@ -543,7 +582,8 @@ internal fun SplitTunnelSubScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .padding(horizontal = sideMargin),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -557,7 +597,7 @@ internal fun SplitTunnelSubScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = sideMargin, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(filtered, key = { it.packageName }) { app ->
@@ -607,8 +647,13 @@ internal fun SplitTunnelSubScreen(
                                                 )
                                             }
                                         }
+                                        val pkgSubtitle = if (app.uid > 0) {
+                                            "${app.packageName} • ID ${app.uid}"
+                                        } else {
+                                            app.packageName
+                                        }
                                         Text(
-                                            text = app.packageName,
+                                            text = pkgSubtitle,
                                             style = MonoTextStyle,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

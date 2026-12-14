@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.model.ProxySpeedResult
 import com.example.model.RoutingRule
 import com.example.model.Subscription
 import com.example.model.TunnelSettings
@@ -23,6 +24,8 @@ interface HasuapDataRepository {
     suspend fun updateProfile(profile: VpnProfile): Result<Unit>
     suspend fun updateProfilePing(profileId: String, pingMs: Int): Result<Unit>
     suspend fun updateProfilePingsBatch(pings: Map<String, Int>): Result<Unit>
+    suspend fun updateProfileSpeed(profileId: String, pingMs: Int, speedKbps: Int): Result<Unit>
+    suspend fun updateProfileSpeedsBatch(results: Map<String, ProxySpeedResult>): Result<Unit>
     suspend fun toggleFavorite(profileId: String, favorite: Boolean): Result<Unit>
     suspend fun setLowPriority(profileId: String, lowPriority: Boolean): Result<Unit>
     suspend fun deleteProfile(profileId: String): Result<Unit>
@@ -33,6 +36,8 @@ interface HasuapDataRepository {
     suspend fun deleteAllProfiles(): Result<Unit>
 
     suspend fun addSubscription(sub: Subscription): Result<String>
+    suspend fun updateSubscription(sub: Subscription): Result<Unit>
+    suspend fun setSubscriptionEnabled(subscriptionId: String, enabled: Boolean): Result<Unit>
     suspend fun updateSubscriptionTelemetry(sub: Subscription): Result<Unit>
     suspend fun deleteSubscriptionAndNodes(subscriptionId: String): Result<Unit>
 

@@ -4,16 +4,30 @@ import android.content.Context
 import com.example.core.LiveLogBuffer
 import com.example.core.SingBoxConfigCompiler
 import com.example.model.CoreEngineStatus
+import io.nekohasekai.libbox.CommandClient
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LogIterator
+import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.ServiceStatusMessage
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StatusMessage
+import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Exclave-style bridge to native sing-box `libbox` (`io.nekohasekai.libbox.*`).
@@ -28,6 +42,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    is wiped. An active-session marker (`.core_active`) lets us detect unclean exits automatically
  *    and purge stale `cache.db*` files before restarting the core.
  */
+data class CoreGroupSnapshot(
+    val selectedByGroup: Map<String, String> = emptyMap(),
+    val delaysByTag: Map<String, Int> = emptyMap(),
+    val updatedAtMs: Long = 0L
+)
+
 object SingBoxCoreBridge {
 
     private const val ACTIVE_MARKER_NAME = ".core_active"
@@ -35,11 +55,26 @@ object SingBoxCoreBridge {
     private val lock = Any()
     private val initialized = AtomicBoolean(false)
     private var commandServer: CommandServer? = null
+    private var groupClient: CommandClient? = null
+    private val groupClientGeneration = AtomicLong(0L)
+    private val groupClientExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "hasuap-libbox-group-client").apply { isDaemon = true }
+    }
     private var lastAppContext: Context? = null
     private var cachedVersion: String? = null
     private var stderrFile: File? = null
     @Volatile
     private var desiredMemoryLimit: Boolean = true
+
+    private val _groupSnapshot = MutableStateFlow(CoreGroupSnapshot())
+    val groupSnapshot: StateFlow<CoreGroupSnapshot> = _groupSnapshot.asStateFlow()
+
+    private val _profileIdByTag = MutableStateFlow<Map<String, String>>(emptyMap())
+    val profileIdByTag: StateFlow<Map<String, String>> = _profileIdByTag.asStateFlow()
+
+    fun setProfileTagMapping(idByTag: Map<String, String>) {
+        _profileIdByTag.value = idByTag
+    }
 
     fun <T> withNativeLock(block: () -> T): T = synchronized(lock) { block() }
 
@@ -262,6 +297,7 @@ object SingBoxCoreBridge {
             try {
                 // Always pass a non-null OverrideOptions to avoid gomobile nil dereference
                 server.startOrReloadService(configJson, OverrideOptions())
+                startGroupClientLocked()
             } catch (t: Throwable) {
                 // Discard the failed CommandServer and any partially-written cache.db immediately so
                 // retries start cleanly without `invalid argument` or corrupted bbolt state.
@@ -271,6 +307,104 @@ object SingBoxCoreBridge {
                 logRecentStderrIfAny()
                 throw t
             }
+        }
+    }
+
+    fun triggerCoreUrlTest(groupTag: String = "auto"): Boolean {
+        val client = synchronized(lock) { groupClient } ?: return false
+        return runCatching {
+            client.urlTest(groupTag)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun selectCoreOutbound(groupTag: String, outboundTag: String): Boolean {
+        val client = synchronized(lock) { groupClient } ?: return false
+        return runCatching {
+            client.selectOutbound(groupTag, outboundTag)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun startGroupClientLocked() {
+        stopGroupClientLocked(resetSnapshot = false)
+        val gen = groupClientGeneration.incrementAndGet()
+        groupClientExecutor.execute {
+            runCatching {
+                Thread.sleep(250L)
+                if (gen != groupClientGeneration.get()) return@execute
+                val options = CommandClientOptions().apply {
+                    addCommand(Libbox.CommandGroup)
+                    statusInterval = 3_000_000_000L
+                }
+                val handler = object : CommandClientHandler {
+                    override fun clearLogs() = Unit
+                    override fun connected() = Unit
+                    override fun disconnected(message: String?) = Unit
+                    override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
+                    override fun setDefaultLogLevel(level: Int) = Unit
+                    override fun updateClashMode(newMode: String?) = Unit
+                    override fun writeConnectionEvents(events: ConnectionEvents?) = Unit
+                    override fun writeLogs(messageList: LogIterator?) = Unit
+                    override fun writeServiceStatus(status: ServiceStatusMessage?) = Unit
+                    override fun writeStatus(status: StatusMessage?) = Unit
+
+                    override fun writeGroups(groups: OutboundGroupIterator?) {
+                        if (groups == null || gen != groupClientGeneration.get()) return
+                        val selected = LinkedHashMap<String, String>()
+                        val delays = LinkedHashMap<String, Int>()
+                        runCatching {
+                            while (groups.hasNext()) {
+                                val grp = groups.next() ?: continue
+                                val gTag = grp.tag.orEmpty()
+                                val gSel = grp.selected.orEmpty()
+                                if (gTag.isNotBlank() && gSel.isNotBlank()) {
+                                    selected[gTag] = gSel
+                                }
+                                val items = grp.items
+                                while (items != null && items.hasNext()) {
+                                    val item = items.next() ?: continue
+                                    val iTag = item.tag.orEmpty()
+                                    val iDelay = item.urlTestDelay
+                                    if (iTag.isNotBlank() && iDelay in 1..60000) {
+                                        delays[iTag] = iDelay
+                                    }
+                                }
+                            }
+                        }
+                        if (selected.isNotEmpty() || delays.isNotEmpty()) {
+                            _groupSnapshot.value = CoreGroupSnapshot(
+                                selectedByGroup = selected,
+                                delaysByTag = delays,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                }
+                val client = Libbox.newCommandClient(handler, options)
+                client.connect()
+                synchronized(lock) {
+                    if (gen == groupClientGeneration.get() && commandServer != null) {
+                        groupClient = client
+                    } else {
+                        runCatching { client.disconnect() }
+                    }
+                }
+            }.onFailure { err ->
+                LiveLogBuffer.d("SingBoxCore", "CommandGroup client skipped: ${err.message}")
+            }
+        }
+    }
+
+    private fun stopGroupClientLocked(resetSnapshot: Boolean) {
+        groupClientGeneration.incrementAndGet()
+        val existing = groupClient
+        groupClient = null
+        if (existing != null) {
+            runCatching { existing.disconnect() }
+        }
+        if (resetSnapshot) {
+            _groupSnapshot.value = CoreGroupSnapshot()
         }
     }
 
@@ -294,6 +428,7 @@ object SingBoxCoreBridge {
     }
 
     private fun destroyServerLocked(server: CommandServer, quiet: Boolean) {
+        stopGroupClientLocked(resetSnapshot = true)
         if (commandServer === server) {
             commandServer = null
         }

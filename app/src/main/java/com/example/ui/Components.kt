@@ -46,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.LatencyProber
+import com.example.i18n.AppStrings
 import com.example.i18n.LocalStrings
 import com.example.model.CoreEngineStatus
 import com.example.model.VpnProfile
@@ -80,10 +82,22 @@ fun formatEpochDate(epochSec: Long): String {
     return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochSec * 1000L))
 }
 
+fun formatSpeedLabel(speedKbps: Int, strings: AppStrings): String? {
+    if (speedKbps <= 0) return null
+    return if (speedKbps >= 1000) {
+        val mbps = speedKbps / 1000.0
+        val pattern = if (mbps >= 100.0) "%.0f" else "%.1f"
+        "${String.format(Locale.US, pattern, mbps)} ${strings.speedUnitMbps}"
+    } else {
+        "$speedKbps ${strings.speedUnitKbps}"
+    }
+}
+
 @Composable
 fun PingBadge(
     pingMs: Int,
     isTesting: Boolean = false,
+    speedKbps: Int = LatencyProber.SPEED_UNTESTED,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -121,32 +135,47 @@ fun PingBadge(
             strings.pingUntested
         )
     }
+    val speedLabel = if (!isTesting && pingMs > 0) formatSpeedLabel(speedKbps, strings) else null
 
     val content: @Composable () -> Unit = {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalAlignment = Alignment.End
         ) {
-            if (isTesting) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.6.dp,
-                    color = fg
-                )
-            } else if (pingMs > 0) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(fg)
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.6.dp,
+                        color = fg
+                    )
+                } else if (pingMs > 0) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(fg)
+                    )
+                }
+                if (label.isNotEmpty()) {
+                    Text(
+                        text = label,
+                        style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = fg,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            if (label.isNotEmpty()) {
+            if (speedLabel != null) {
                 Text(
-                    text = label,
-                    style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
-                    color = fg,
+                    text = speedLabel,
+                    style = MonoTextStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                    color = fg.copy(alpha = 0.9f),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis

@@ -181,13 +181,13 @@ fun ServiceCheckCard(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ),
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(40.dp)
                                 .testTag("service_check_edit_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
                                 contentDescription = strings.tilesEditButton,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         FilledTonalButton(
@@ -248,6 +248,7 @@ fun ServiceCheckCard(
                             selected = state.preferTunnel,
                             onClick = { onPreferTunnelChange(true) },
                             enabled = !state.isRunning,
+                            shape = RoundedCornerShape(12.dp),
                             label = {
                                 Text(
                                     text = strings.serviceCheckModeTunnel,
@@ -262,6 +263,7 @@ fun ServiceCheckCard(
                             selected = !state.preferTunnel,
                             onClick = { onPreferTunnelChange(false) },
                             enabled = !state.isRunning,
+                            shape = RoundedCornerShape(12.dp),
                             label = {
                                 Text(
                                     text = strings.serviceCheckModeDirect,
@@ -417,7 +419,7 @@ fun ServiceCheckCard(
                     onFindBestServer(null, false)
                 },
                 enabled = hasServers,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier
                     .fillMaxWidth()

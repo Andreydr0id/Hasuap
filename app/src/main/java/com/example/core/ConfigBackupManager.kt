@@ -84,6 +84,8 @@ object ConfigBackupManager {
                         put("name", s.name)
                         put("url", s.url)
                         put("autoUpdateHours", s.autoUpdateHours)
+                        put("enabled", s.enabled)
+                        put("webPageUrl", s.webPageUrl)
                     })
                 }
             }.toString(2)
@@ -253,7 +255,9 @@ object ConfigBackupManager {
             Subscription(
                 name = o.optString("name").ifBlank { "Subscription ${i + 1}" },
                 url = url,
-                autoUpdateHours = o.optInt("autoUpdateHours", 12)
+                autoUpdateHours = o.optInt("autoUpdateHours", 12),
+                enabled = o.optBoolean("enabled", true),
+                webPageUrl = o.optString("webPageUrl", "")
             )
         }
     }.getOrDefault(emptyList())

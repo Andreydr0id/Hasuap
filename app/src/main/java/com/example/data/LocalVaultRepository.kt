@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.core.UriParser
 import com.example.model.AutoSelectConfig
+import com.example.model.ProxySpeedResult
 import com.example.model.RoutingFlags
 import com.example.model.RoutingRule
 import com.example.model.Subscription
@@ -135,7 +136,8 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
                                 id = cleanId,
                                 name = s.name.trim().ifEmpty { "Subscription" }.take(160),
                                 url = s.url.trim().take(2048),
-                                autoUpdateHours = s.autoUpdateHours.coerceIn(0, 720)
+                                autoUpdateHours = s.autoUpdateHours.coerceIn(0, 720),
+                                webPageUrl = s.webPageUrl.trim().take(2048)
                             )
                         }
                 } else {
@@ -233,6 +235,42 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
         ) to Unit
     }
 
+    override suspend fun updateProfileSpeed(
+        profileId: String,
+        pingMs: Int,
+        speedKbps: Int
+    ): Result<Unit> = mutate { snap ->
+        if (profileId.isBlank()) return@mutate snap to Unit
+        val clampedSpeed = speedKbps.coerceIn(-2, 5_000_000)
+        snap.copy(
+            profiles = snap.profiles.map { p ->
+                if (p.id == profileId) {
+                    p.copy(
+                        lastPingMs = if (pingMs != -1) pingMs.coerceIn(-2, 60000) else p.lastPingMs,
+                        lastSpeedKbps = if (clampedSpeed != -1) clampedSpeed else p.lastSpeedKbps
+                    )
+                } else p
+            }
+        ) to Unit
+    }
+
+    override suspend fun updateProfileSpeedsBatch(
+        results: Map<String, ProxySpeedResult>
+    ): Result<Unit> = mutate { snap ->
+        if (results.isEmpty()) return@mutate snap to Unit
+        snap.copy(
+            profiles = snap.profiles.map { p ->
+                val res = results[p.id]
+                if (res != null) {
+                    val nextPing = if (res.pingMs != -1) res.pingMs.coerceIn(-2, 60000) else p.lastPingMs
+                    val clampedSpeed = res.speedKbps.coerceIn(-2, 5_000_000)
+                    val nextSpeed = if (clampedSpeed != -1) clampedSpeed else p.lastSpeedKbps
+                    p.copy(lastPingMs = nextPing, lastSpeedKbps = nextSpeed)
+                } else p
+            }
+        ) to Unit
+    }
+
     override suspend fun toggleFavorite(profileId: String, favorite: Boolean): Result<Unit> = mutate { snap ->
         require(profileId.isNotBlank())
         snap.copy(
@@ -287,10 +325,39 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
             id = id,
             name = sub.name.trim().ifEmpty { "Subscription" }.take(160),
             url = sub.url.trim().take(2048),
-            autoUpdateHours = sub.autoUpdateHours.coerceIn(0, 720)
+            autoUpdateHours = sub.autoUpdateHours.coerceIn(0, 720),
+            webPageUrl = sub.webPageUrl.trim().take(2048)
         )
         snap.copy(subscriptions = snap.subscriptions + clean) to id
     }
+
+    override suspend fun updateSubscription(sub: Subscription): Result<Unit> = mutate { snap ->
+        require(sub.id.isNotBlank())
+        require(sub.url.trim().length >= 8) { "Valid subscription URL required" }
+        snap.copy(
+            subscriptions = snap.subscriptions.map { existing ->
+                if (existing.id == sub.id) {
+                    existing.copy(
+                        name = sub.name.trim().ifEmpty { "Subscription" }.take(160),
+                        url = sub.url.trim().take(2048),
+                        autoUpdateHours = sub.autoUpdateHours.coerceIn(0, 720),
+                        enabled = sub.enabled,
+                        webPageUrl = sub.webPageUrl.trim().take(2048)
+                    )
+                } else existing
+            }
+        ) to Unit
+    }
+
+    override suspend fun setSubscriptionEnabled(subscriptionId: String, enabled: Boolean): Result<Unit> =
+        mutate { snap ->
+            require(subscriptionId.isNotBlank())
+            snap.copy(
+                subscriptions = snap.subscriptions.map { existing ->
+                    if (existing.id == subscriptionId) existing.copy(enabled = enabled) else existing
+                }
+            ) to Unit
+        }
 
     override suspend fun updateSubscriptionTelemetry(sub: Subscription): Result<Unit> = mutate { snap ->
         require(sub.id.isNotBlank())
@@ -303,7 +370,8 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
                         totalBytes = sub.totalBytes.coerceAtLeast(0L),
                         expireEpochSec = sub.expireEpochSec.coerceAtLeast(0L),
                         nodeCount = sub.nodeCount.coerceIn(0, 5000),
-                        lastUpdatedEpochSec = sub.lastUpdatedEpochSec.coerceAtLeast(0L)
+                        lastUpdatedEpochSec = sub.lastUpdatedEpochSec.coerceAtLeast(0L),
+                        webPageUrl = sub.webPageUrl.trim().ifBlank { existing.webPageUrl }.take(2048)
                     )
                 } else existing
             }
@@ -369,7 +437,8 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
             name = p.name.trim().ifEmpty { "${p.address.trim()}:${p.port}" }.take(160),
             address = p.address.trim().take(255),
             port = p.port.coerceIn(1, 65535),
-            lastPingMs = p.lastPingMs.coerceIn(-2, 60000)
+            lastPingMs = p.lastPingMs.coerceIn(-2, 60000),
+            lastSpeedKbps = p.lastSpeedKbps.coerceIn(-2, 5_000_000)
         )
         return if (clean.rawUri.isBlank()) clean.copy(rawUri = UriParser.buildUri(clean).take(4096)) else clean
     }
@@ -461,6 +530,7 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
         put("favorite", p.favorite)
         put("lowPriority", p.lowPriority)
         put("lastPingMs", p.lastPingMs)
+        put("lastSpeedKbps", p.lastSpeedKbps)
     }
 
     private fun parseProfiles(arr: JSONArray?): List<VpnProfile> {
@@ -505,7 +575,8 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
                     rawUri = o.optString("rawUri"),
                     favorite = o.optBoolean("favorite", false),
                     lowPriority = o.optBoolean("lowPriority", false),
-                    lastPingMs = o.optInt("lastPingMs", -1)
+                    lastPingMs = o.optInt("lastPingMs", -1),
+                    lastSpeedKbps = o.optInt("lastSpeedKbps", -1)
                 )
             }.getOrNull()
         }
@@ -516,6 +587,8 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
         put("name", s.name)
         put("url", s.url)
         put("autoUpdateHours", s.autoUpdateHours)
+        put("enabled", s.enabled)
+        put("webPageUrl", s.webPageUrl)
         put("uploadBytes", s.uploadBytes)
         put("downloadBytes", s.downloadBytes)
         put("totalBytes", s.totalBytes)
@@ -536,6 +609,8 @@ class LocalVaultRepository private constructor(vaultDir: File) : HasuapDataRepos
                     name = o.optString("name").ifBlank { "Subscription" },
                     url = url,
                     autoUpdateHours = o.optInt("autoUpdateHours", 12),
+                    enabled = o.optBoolean("enabled", true),
+                    webPageUrl = o.optString("webPageUrl", ""),
                     uploadBytes = o.optLong("uploadBytes", 0L),
                     downloadBytes = o.optLong("downloadBytes", 0L),
                     totalBytes = o.optLong("totalBytes", 0L),

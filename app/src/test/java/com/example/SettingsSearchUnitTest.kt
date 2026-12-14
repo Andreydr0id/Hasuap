@@ -19,6 +19,7 @@ class SettingsSearchUnitTest {
         val withDynamic = SettingsSearchCatalog.buildEntries(RussianStrings, includeDynamicColor = true)
         val withoutDynamic = SettingsSearchCatalog.buildEntries(RussianStrings, includeDynamicColor = false)
 
+        assertTrue(withDynamic.any { it.action == SettingsSearchAction.OpenSection(SettingsSection.INTERFACE) })
         assertTrue(withDynamic.any { it.action == SettingsSearchAction.OpenSection(SettingsSection.PRESETS) })
         assertTrue(withDynamic.any { it.action == SettingsSearchAction.OpenSection(SettingsSection.TLS_TRICKS) })
         assertTrue(withDynamic.any { it.action == SettingsSearchAction.OpenSection(SettingsSection.WARP) })
@@ -63,6 +64,18 @@ class SettingsSearchUnitTest {
             guideHits.firstOrNull()?.action
         )
 
+        val marginHitsRu = SettingsSearchCatalog.filter(ruEntries, "отступы")
+        assertEquals(
+            SettingsSearchAction.OpenSection(SettingsSection.INTERFACE),
+            marginHitsRu.firstOrNull()?.action
+        )
+
+        val scaleHitsEn = SettingsSearchCatalog.filter(enEntries, "scale")
+        assertEquals(
+            SettingsSearchAction.OpenSection(SettingsSection.INTERFACE),
+            scaleHitsEn.firstOrNull()?.action
+        )
+
         assertFalse(ruEntries.any { it.id == "setup_wizard" })
 
         val emptyHits = SettingsSearchCatalog.filter(ruEntries, "nonexistent_xyz_999")
@@ -104,6 +117,10 @@ class SettingsSearchUnitTest {
             assertTrue(s.settingsGuideDesc.isNotBlank())
             assertTrue(s.settingsGuideIntro.isNotBlank())
             assertTrue(s.settingsGuideOpenSectionBtn.isNotBlank())
+            assertTrue(s.interfaceTitle.isNotBlank())
+            assertTrue(s.interfaceSideMarginTitle.isNotBlank())
+            assertTrue(s.interfaceScaleTitle.isNotBlank())
+            assertTrue(s.splitAddPackageInline.isNotBlank())
         }
     }
 }

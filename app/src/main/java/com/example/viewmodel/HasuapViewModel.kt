@@ -13,8 +13,10 @@ import com.example.core.AppUpdateChecker
 import com.example.core.AppUpdateState
 import com.example.core.CompiledSingBoxResult
 import com.example.core.ConfigBackupManager
+import com.example.core.HiddifyNodeHealthTracker
 import com.example.core.LatencyProber
 import com.example.core.LiveLogBuffer
+import com.example.core.ProxiesGrouping
 import com.example.core.QrCodeUtils
 import com.example.core.ServerMatchStatus
 import com.example.core.ServerServiceMatchResult
@@ -39,6 +41,7 @@ import com.example.data.StealthKeepAliveConfig
 import com.example.data.TunnelMode
 import com.example.i18n.AppLanguage
 import com.example.i18n.stringsFor
+import com.example.model.AutoSelectStrategy
 import com.example.model.ConnectionState
 import com.example.model.CoreEngineStatus
 import com.example.model.CustomQuickActionType
@@ -49,6 +52,7 @@ import com.example.model.InstalledAppInfo
 import com.example.model.Ipv6Mode
 import com.example.model.LogEntry
 import com.example.model.ProtocolType
+import com.example.model.ProxySpeedResult
 import com.example.model.QuickSetupTileId
 import com.example.model.RoutingRule
 import com.example.model.RuleMatchType
@@ -103,6 +107,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 data class ActivePingState(
     val pingMs: Int = LatencyProber.PING_UNTESTED,
+    val speedKbps: Int = LatencyProber.SPEED_UNTESTED,
     val isTesting: Boolean = false,
     val viaTunnel: Boolean = false,
     val targetKey: String = ""
@@ -322,21 +327,50 @@ class HasuapViewModel(
         return valid.takeIf { it.isNotEmpty() }
     }
 
+    private fun activePool(
+        profilesList: List<VpnProfile> = profiles.value,
+        subsList: List<Subscription> = subscriptions.value
+    ): List<VpnProfile> = ProxiesGrouping.filterActivePoolProfiles(profilesList, subsList)
+
+    private val coreLiveState = combine(
+        connectionState,
+        SingBoxCoreBridge.groupSnapshot,
+        SingBoxCoreBridge.profileIdByTag,
+        serviceMatchCacheVersion
+    ) { conn, snap, mapping, _ ->
+        Triple(conn, snap, mapping)
+    }
+
     val activeProfile: StateFlow<VpnProfile?> = combine(
         profiles,
+        subscriptions,
         settings,
         localPrefs,
-        serviceMatchCacheVersion
-    ) { list, cfg, lp, _ ->
+        coreLiveState
+    ) { list, subs, cfg, lp, coreLive ->
+        val enabledList = ProxiesGrouping.filterActivePoolProfiles(list, subs)
+        val (connState, coreSnap, tagMapping) = coreLive
+        val isPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
+        if (connState == ConnectionState.CONNECTED &&
+            !isPureWarp &&
+            cfg.selectionModeEnum != SelectionMode.MANUAL &&
+            tagMapping.isNotEmpty()
+        ) {
+            val groupKey = if (cfg.selectionModeEnum == SelectionMode.FALLBACK) "fallback" else "auto"
+            val coreTag = coreSnap.selectedByGroup[groupKey] ?: coreSnap.selectedByGroup["proxy"]
+            val coreProfileId = coreTag?.let { tagMapping[it] }
+            val coreMatch = coreProfileId?.let { cid -> enabledList.firstOrNull { it.id == cid } }
+            if (coreMatch != null) return@combine coreMatch
+        }
         val verified = if (cfg.selectionModeEnum != SelectionMode.MANUAL) {
-            activeCachedVerifiedIds(cfg, lp.customServiceTiles, list)
+            activeCachedVerifiedIds(cfg, lp.customServiceTiles, enabledList)
         } else {
             null
         }
         val pool = if (!verified.isNullOrEmpty()) {
-            list.filter { it.id in verified }.ifEmpty { list }
+            enabledList.filter { it.id in verified }.ifEmpty { enabledList }
         } else {
-            list
+            enabledList
         }
         LatencyProber.selectBestNode(
             profiles = pool,
@@ -491,6 +525,72 @@ class HasuapViewModel(
                     syncCustomServiceResults(customTiles)
                 }
         }
+        // Sync live libbox urltest / fallback group selection & delays back to UI without restarting VPN
+        safeLaunch {
+            var lastObservedSelectedId: String? = null
+            var lastCorePingPersistAtMs = 0L
+            SingBoxCoreBridge.groupSnapshot.collect { snap ->
+                if (snap.updatedAtMs <= 0L) {
+                    lastObservedSelectedId = null
+                    return@collect
+                }
+                if (connectionState.value != ConnectionState.CONNECTED) return@collect
+                val cfg = settings.value
+                val isPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
+                if (isPureWarp || cfg.selectionModeEnum == SelectionMode.MANUAL) return@collect
+
+                val mapping = SingBoxCoreBridge.profileIdByTag.value
+                if (mapping.isEmpty()) return@collect
+
+                val groupKey = if (cfg.selectionModeEnum == SelectionMode.FALLBACK) "fallback" else "auto"
+                val activeTag = snap.selectedByGroup[groupKey] ?: snap.selectedByGroup["proxy"]
+                val resolvedId = activeTag?.let { mapping[it] }
+
+                if (!resolvedId.isNullOrBlank() && resolvedId != lastObservedSelectedId) {
+                    lastObservedSelectedId = resolvedId
+                    if (localPrefs.value.selectedProfileId != resolvedId) {
+                        prefsRepo.setSelectedProfileId(resolvedId)
+                        val nodeName = profiles.value.firstOrNull { it.id == resolvedId }?.name ?: activeTag
+                        LiveLogBuffer.i("HiddifyAuto", "Core $groupKey switched active node -> $nodeName")
+                    }
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val mappedDelays = LinkedHashMap<String, Int>()
+                snap.delaysByTag.forEach { (tag, delayMs) ->
+                    val pid = mapping[tag]
+                    if (!pid.isNullOrBlank() && delayMs > 0) {
+                        mappedDelays[pid] = delayMs
+                    }
+                }
+                if (mappedDelays.isNotEmpty()) {
+                    HiddifyNodeHealthTracker.recordBatch(
+                        results = mappedDelays,
+                        viaProxyUrlTest = true,
+                        nowMs = nowMs
+                    )
+                    val activeDelay = resolvedId?.let { mappedDelays[it] }
+                    if (activeDelay != null && activeDelay > 0 && !_activePingState.value.isTesting) {
+                        val prevSpeed = _activePingState.value.takeIf { it.targetKey == resolvedId }?.speedKbps
+                            ?: activeProfile.value?.takeIf { it.id == resolvedId }?.lastSpeedKbps
+                            ?: LatencyProber.SPEED_UNTESTED
+                        _activePingState.value = ActivePingState(
+                            pingMs = activeDelay,
+                            speedKbps = prevSpeed,
+                            isTesting = false,
+                            viaTunnel = true,
+                            targetKey = resolvedId
+                        )
+                    }
+                    if (nowMs - lastCorePingPersistAtMs >= 15_000L) {
+                        lastCorePingPersistAtMs = nowMs
+                        withTimeoutOrNull(4_000L) {
+                            repository.updateProfilePingsBatch(mappedDelays)
+                        }
+                    }
+                }
+            }
+        }
         // Coordinate recovery when background service watchdog detects a tunnel drop
         safeLaunch {
             HasuapVpnService.dropEvent.collect { event ->
@@ -548,9 +648,12 @@ class HasuapViewModel(
             LiveLogBuffer.i("Watchdog", "Coordinating recovery after drop: $reason")
             emitMessage(currentStrings().msgDropReconnecting)
             val cfg = settings.value
-            var nodeList = profiles.value
+            var nodeList = activePool()
             val customTiles = localPrefs.value.customServiceTiles
             val failedId = localPrefs.value.selectedProfileId
+            if (!failedId.isNullOrBlank()) {
+                HiddifyNodeHealthTracker.recordFailure(failedId, isDrop = true)
+            }
             val isPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
             val targetService = if (cfg.selectionModeEnum != SelectionMode.MANUAL && !isPureWarp) {
                 cfg.autoSelectConfig.resolveTargetService(customTiles)
@@ -574,14 +677,26 @@ class HasuapViewModel(
                 } else {
                     nodeList
                 }
-                val measured = withTimeoutOrNull(12_000L) {
-                    LatencyProber.measureAll(eligiblePool)
-                }
-                if (!measured.isNullOrEmpty()) {
-                    withTimeoutOrNull(4_000L) {
-                        repository.updateProfilePingsBatch(measured)
+                if (shouldUseSpeedProbe(cfg)) {
+                    val speedMeasured = withTimeoutOrNull(30_000L) {
+                        LatencyProber.measureAllSpeeds(appContext, eligiblePool, cfg)
                     }
-                    nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+                    if (!speedMeasured.isNullOrEmpty()) {
+                        withTimeoutOrNull(4_000L) {
+                            repository.updateProfileSpeedsBatch(speedMeasured)
+                        }
+                        nodeList = applySpeedResultsToProfiles(nodeList, speedMeasured)
+                    }
+                } else {
+                    val measured = withTimeoutOrNull(18_000L) {
+                        LatencyProber.measureAllHiddify(appContext, eligiblePool, cfg)
+                    }
+                    if (!measured.isNullOrEmpty()) {
+                        withTimeoutOrNull(4_000L) {
+                            repository.updateProfilePingsBatch(measured)
+                        }
+                        nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+                    }
                 }
                 val updatedPool = if (!verifiedIds.isNullOrEmpty()) {
                     nodeList.filter { it.id in verifiedIds }.ifEmpty { nodeList }
@@ -717,8 +832,14 @@ class HasuapViewModel(
         }
         val cfg = settings.value
         val hasWarpDirect = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
-        if (profiles.value.isEmpty() && !hasWarpDirect) {
-            emitMessage(currentStrings().msgNeedServerOrWarp)
+        val pool = activePool()
+        if (pool.isEmpty() && !hasWarpDirect) {
+            val msg = if (profiles.value.isNotEmpty()) {
+                currentStrings().msgAllSubsPaused
+            } else {
+                currentStrings().msgNeedServerOrWarp
+            }
+            emitMessage(msg)
             return
         }
         prepareAndLaunchTunnel(
@@ -756,7 +877,7 @@ class HasuapViewModel(
             var startedService = false
             try {
                 var cfg = overrideSettings ?: settings.value
-                var nodeList = profiles.value
+                var nodeList = activePool()
                 val customServiceTiles = localPrefs.value.customServiceTiles
                 val hasWarpDirect = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
 
@@ -862,17 +983,22 @@ class HasuapViewModel(
                     }
                 } else if (!skipAutoProbe &&
                     !hasWarpDirect &&
-                    cfg.autoSelectConfig.autoProbeOnConnect &&
-                    nodeList.size > 1 &&
-                    cfg.selectionModeEnum != SelectionMode.MANUAL &&
-                    nodeList.none { it.lastPingMs > 0 }
+                    HiddifyNodeHealthTracker.needsFreshProbe(nodeList, cfg)
                 ) {
-                    // Hiddify-style auto-probe when in UrlTest / Fallback and no node has been measured yet
+                    // Hiddify-style auto-probe when in UrlTest / Fallback and pings or speeds are missing/stale
                     HasuapVpnService.setTestingState()
-                    val measured = LatencyProber.measureAll(nodeList)
-                    if (measured.isNotEmpty()) {
-                        repository.updateProfilePingsBatch(measured)
-                        nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+                    if (shouldUseSpeedProbe(cfg)) {
+                        val measuredSpeeds = LatencyProber.measureAllSpeeds(appContext, nodeList, cfg)
+                        if (measuredSpeeds.isNotEmpty()) {
+                            repository.updateProfileSpeedsBatch(measuredSpeeds)
+                            nodeList = applySpeedResultsToProfiles(nodeList, measuredSpeeds)
+                        }
+                    } else {
+                        val measured = LatencyProber.measureAllHiddify(appContext, nodeList, cfg)
+                        if (measured.isNotEmpty()) {
+                            repository.updateProfilePingsBatch(measured)
+                            nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+                        }
                     }
                 }
 
@@ -986,7 +1112,8 @@ class HasuapViewModel(
                     xrayReadyPort = xrayBridge?.ports?.firstOrNull() ?: 0,
                     xrayNodeCount = xrayBridge?.nodeCount ?: 0,
                     stealth = stealth,
-                    probeEndpoint = cfg.urlTestEndpoint
+                    probeEndpoint = cfg.urlTestEndpoint,
+                    profileIdByTag = compiled.profileIdByTag
                 )
                 startedService = true
             } catch (ce: CancellationException) {
@@ -1007,6 +1134,14 @@ class HasuapViewModel(
 
     fun selectProfile(profile: VpnProfile) {
         safeLaunch {
+            val subId = profile.subscriptionId
+            if (!subId.isNullOrBlank()) {
+                val parentSub = subscriptions.value.firstOrNull { it.id == subId }
+                if (parentSub != null && !parentSub.enabled) {
+                    repository.setSubscriptionEnabled(subId, true)
+                    LiveLogBuffer.i("Sub", "Auto-resumed subscription '${parentSub.name}' on node select")
+                }
+            }
             prefsRepo.setSelectedProfileId(profile.id)
             val cfg = localVault.currentSnapshot().settings
             val wasPureWarp = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
@@ -1113,9 +1248,12 @@ class HasuapViewModel(
         val targetKey = if (isPureWarp) "warp:${cfg.warpConfig.endpoint}" else targetProfile?.id.orEmpty()
         val targetLabel = if (isPureWarp) "WARP (${cfg.warpConfig.endpoint})" else targetProfile?.name.orEmpty()
 
+        val existingState = _activePingState.value.takeIf { it.targetKey == targetKey }
         _activePingState.value = ActivePingState(
-            pingMs = _activePingState.value.takeIf { it.targetKey == targetKey }?.pingMs
-                ?: LatencyProber.PING_UNTESTED,
+            pingMs = existingState?.pingMs ?: LatencyProber.PING_UNTESTED,
+            speedKbps = existingState?.speedKbps
+                ?: targetProfile?.lastSpeedKbps
+                ?: LatencyProber.SPEED_UNTESTED,
             isTesting = true,
             viaTunnel = false,
             targetKey = targetKey
@@ -1125,39 +1263,82 @@ class HasuapViewModel(
         }
 
         try {
-            // Always measure server latency directly over the physical network (never through proxy/tunnel)
-            val ms = withTimeoutOrNull(6_500L) {
-                if (isPureWarp) {
-                    val host = LatencyProber.extractHostFromEndpoint(cfg.warpConfig.endpoint)
-                    if (host.isNotBlank()) {
-                        LatencyProber.measureTcpEndpoint(host, 443, 2500)
+            if (!isPureWarp &&
+                connectionState.value == ConnectionState.CONNECTED &&
+                cfg.selectionModeEnum != SelectionMode.MANUAL
+            ) {
+                val groupTag = if (cfg.selectionModeEnum == SelectionMode.FALLBACK) "fallback" else "auto"
+                SingBoxCoreBridge.triggerCoreUrlTest(groupTag)
+            }
+            val useProxyUrlTest = !isPureWarp && cfg.autoSelectConfig.realProxyUrlTest
+            val useSpeedProbe = !isPureWarp && shouldUseSpeedProbe(cfg)
+            val measuredPair: ProxySpeedResult = if (useSpeedProbe && targetProfile != null) {
+                withTimeoutOrNull(14_000L) {
+                    LatencyProber.measureSingleSpeed(appContext, targetProfile, cfg)
+                } ?: ProxySpeedResult(LatencyProber.PING_TIMEOUT, LatencyProber.SPEED_TIMEOUT)
+            } else {
+                val ms = withTimeoutOrNull(9_000L) {
+                    if (isPureWarp) {
+                        val host = LatencyProber.extractHostFromEndpoint(cfg.warpConfig.endpoint)
+                        if (host.isNotBlank()) {
+                            LatencyProber.measureTcpEndpoint(host, 443, 2500)
+                        } else {
+                            LatencyProber.PING_TIMEOUT
+                        }
+                    } else if (targetProfile != null) {
+                        LatencyProber.measureSingleHiddify(appContext, targetProfile, cfg)
                     } else {
                         LatencyProber.PING_TIMEOUT
                     }
-                } else if (targetProfile != null) {
-                    LatencyProber.measureProfile(targetProfile)
-                } else {
-                    LatencyProber.PING_TIMEOUT
-                }
-            } ?: LatencyProber.PING_TIMEOUT
+                } ?: LatencyProber.PING_TIMEOUT
+                ProxySpeedResult(
+                    pingMs = ms,
+                    speedKbps = targetProfile?.lastSpeedKbps ?: LatencyProber.SPEED_UNTESTED
+                )
+            }
+            val ms = measuredPair.pingMs
 
             if (gen == activePingGeneration.get()) {
                 _activePingState.value = ActivePingState(
                     pingMs = ms,
+                    speedKbps = measuredPair.speedKbps,
                     isTesting = false,
-                    viaTunnel = false,
+                    viaTunnel = useProxyUrlTest,
                     targetKey = targetKey
                 )
             }
             if (!isPureWarp && targetProfile != null && targetProfile.id.isNotBlank()) {
-                _pingingIds.value = _pingingIds.value - targetProfile.id
-                withTimeoutOrNull(4_000L) {
-                    repository.updateProfilePing(targetProfile.id, ms)
+                if (useSpeedProbe) {
+                    HiddifyNodeHealthTracker.recordSpeed(targetProfile.id, ms, measuredPair.speedKbps)
+                    _pingingIds.value = _pingingIds.value - targetProfile.id
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfileSpeed(targetProfile.id, ms, measuredPair.speedKbps)
+                    }
+                } else {
+                    if (ms > 0) {
+                        HiddifyNodeHealthTracker.recordSuccess(targetProfile.id, viaProxyUrlTest = useProxyUrlTest)
+                    } else {
+                        HiddifyNodeHealthTracker.recordFailure(targetProfile.id)
+                    }
+                    _pingingIds.value = _pingingIds.value - targetProfile.id
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfilePing(targetProfile.id, ms)
+                    }
                 }
             }
 
-            val resultLabel = if (ms > 0) "${ms}ms" else "timeout"
-            LiveLogBuffer.i("UrlTest", "Active [$targetLabel]: $resultLabel (direct TCP/TLS)")
+            val resultLabel = buildString {
+                append(if (ms > 0) "${ms}ms" else "timeout")
+                if (useSpeedProbe && measuredPair.speedKbps > 0) {
+                    append(" • ${String.format(java.util.Locale.US, "%.1f", measuredPair.speedKbps / 1000.0)} Mbps")
+                }
+            }
+            val probeType = when {
+                useSpeedProbe -> "Internet SpeedTest"
+                useProxyUrlTest -> "Hiddify HTTP URLTest"
+                else -> "direct TCP/TLS"
+            }
+            LiveLogBuffer.i("UrlTest", "Active [$targetLabel]: $resultLabel ($probeType)")
             if (userInitiated && ms <= 0 && gen == activePingGeneration.get()) {
                 emitMessage(currentStrings().msgActivePingTimeout)
             }
@@ -1182,23 +1363,60 @@ class HasuapViewModel(
         if (profile.id.isBlank()) return
         safeLaunch {
             _pingingIds.value = _pingingIds.value + profile.id
+            val cfg = settings.value
+            val useProxyUrlTest = cfg.autoSelectConfig.realProxyUrlTest
+            val useSpeedProbe = shouldUseSpeedProbe(cfg)
             try {
-                val ms = withTimeoutOrNull(6_500L) {
-                    LatencyProber.measureProfile(profile)
-                } ?: LatencyProber.PING_TIMEOUT
-                _pingingIds.value = _pingingIds.value - profile.id
-                if (activeProfile.value?.id == profile.id) {
-                    _activePingState.value = ActivePingState(
-                        pingMs = ms,
-                        isTesting = false,
-                        viaTunnel = false,
-                        targetKey = profile.id
+                if (useSpeedProbe) {
+                    val res = withTimeoutOrNull(14_000L) {
+                        LatencyProber.measureSingleSpeed(appContext, profile, cfg)
+                    } ?: ProxySpeedResult(LatencyProber.PING_TIMEOUT, LatencyProber.SPEED_TIMEOUT)
+                    HiddifyNodeHealthTracker.recordSpeed(profile.id, res.pingMs, res.speedKbps)
+                    _pingingIds.value = _pingingIds.value - profile.id
+                    if (activeProfile.value?.id == profile.id) {
+                        _activePingState.value = ActivePingState(
+                            pingMs = res.pingMs,
+                            speedKbps = res.speedKbps,
+                            isTesting = false,
+                            viaTunnel = true,
+                            targetKey = profile.id
+                        )
+                    }
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfileSpeed(profile.id, res.pingMs, res.speedKbps)
+                    }
+                    val speedStr = if (res.speedKbps > 0) {
+                        " • ${String.format(java.util.Locale.US, "%.1f", res.speedKbps / 1000.0)} Mbps"
+                    } else ""
+                    LiveLogBuffer.d(
+                        "SpeedTest",
+                        "${profile.name}: ${if (res.pingMs > 0) "${res.pingMs}ms" else "timeout"}$speedStr"
                     )
+                } else {
+                    val ms = withTimeoutOrNull(9_000L) {
+                        LatencyProber.measureSingleHiddify(appContext, profile, cfg)
+                    } ?: LatencyProber.PING_TIMEOUT
+                    if (ms > 0) {
+                        HiddifyNodeHealthTracker.recordSuccess(profile.id, viaProxyUrlTest = useProxyUrlTest)
+                    } else {
+                        HiddifyNodeHealthTracker.recordFailure(profile.id)
+                    }
+                    _pingingIds.value = _pingingIds.value - profile.id
+                    if (activeProfile.value?.id == profile.id) {
+                        _activePingState.value = ActivePingState(
+                            pingMs = ms,
+                            speedKbps = profile.lastSpeedKbps,
+                            isTesting = false,
+                            viaTunnel = useProxyUrlTest,
+                            targetKey = profile.id
+                        )
+                    }
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfilePing(profile.id, ms)
+                    }
+                    val probeType = if (useProxyUrlTest) "URLTest" else "direct"
+                    LiveLogBuffer.d("UrlTest", "${profile.name}: ${if (ms > 0) "${ms}ms" else "timeout"} ($probeType)")
                 }
-                withTimeoutOrNull(4_000L) {
-                    repository.updateProfilePing(profile.id, ms)
-                }
-                LiveLogBuffer.d("UrlTest", "${profile.name}: ${if (ms > 0) "${ms}ms" else "timeout"} (direct)")
             } finally {
                 _pingingIds.value = _pingingIds.value - profile.id
             }
@@ -1206,70 +1424,132 @@ class HasuapViewModel(
     }
 
     fun pingAllProfiles() {
-        if (profiles.value.isEmpty() || _isPingingAll.value) return
+        val pool = activePool()
+        if (pool.isEmpty() || _isPingingAll.value) return
         safeLaunch {
             runPingAll(silent = false)
         }
     }
 
     private suspend fun runPingAll(silent: Boolean) {
-        val list = profiles.value
+        val list = activePool()
         if (list.isEmpty() || _isPingingAll.value) return
         _isPingingAll.value = true
+        val curSettings = settings.value
+        val useProxyUrlTest = curSettings.autoSelectConfig.realProxyUrlTest
         val activeId = activeProfile.value?.id
-        val isPureWarp = settings.value.warpConfig.enabled &&
-            settings.value.warpConfig.modeEnum == WarpMode.DIRECT
-        val collected = ConcurrentHashMap<String, Int>()
+        val isPureWarp = curSettings.warpConfig.enabled &&
+            curSettings.warpConfig.modeEnum == WarpMode.DIRECT
+        val useSpeedProbe = !isPureWarp && shouldUseSpeedProbe(curSettings)
+        val collectedPings = ConcurrentHashMap<String, Int>()
+        val collectedSpeeds = ConcurrentHashMap<String, ProxySpeedResult>()
         try {
-            val measured = withTimeoutOrNull(45_000L) {
-                LatencyProber.measureAll(list) { id, pingMs ->
-                    if (id.isNotBlank()) {
-                        collected[id] = pingMs
+            val updatedList: List<VpnProfile>
+            val reachableCount: Int
+            var measuredSpeedNodes = 0
+            var peakSpeedKbps = 0
+
+            if (useSpeedProbe) {
+                val measured = withTimeoutOrNull(90_000L) {
+                    LatencyProber.measureAllSpeeds(appContext, list, curSettings) { id, res ->
+                        if (id.isNotBlank()) {
+                            collectedSpeeds[id] = res
+                            if (res.pingMs != LatencyProber.PING_UNTESTED) {
+                                collectedPings[id] = res.pingMs
+                            }
+                        }
+                        if (id == activeId) {
+                            _activePingState.value = ActivePingState(
+                                pingMs = if (res.pingMs != LatencyProber.PING_UNTESTED) res.pingMs else LatencyProber.PING_UNTESTED,
+                                speedKbps = res.speedKbps,
+                                isTesting = false,
+                                viaTunnel = true,
+                                targetKey = id
+                            )
+                            _pingingIds.value = _pingingIds.value - id
+                        }
                     }
-                    if (!isPureWarp && id == activeId) {
+                }
+                val finalSpeeds = measured ?: collectedSpeeds.toMap()
+                _isPingingAll.value = false
+                _lastPingRefreshAtMs.value = System.currentTimeMillis()
+                if (activeId != null) {
+                    finalSpeeds[activeId]?.let { activeRes ->
                         _activePingState.value = ActivePingState(
-                            pingMs = pingMs,
+                            pingMs = if (activeRes.pingMs != LatencyProber.PING_UNTESTED) {
+                                activeRes.pingMs
+                            } else {
+                                activeProfile.value?.lastPingMs ?: LatencyProber.PING_UNTESTED
+                            },
+                            speedKbps = activeRes.speedKbps,
                             isTesting = false,
-                            viaTunnel = false,
-                            targetKey = id
+                            viaTunnel = true,
+                            targetKey = activeId
                         )
-                        _pingingIds.value = _pingingIds.value - id
                     }
                 }
-            }
-            val results = measured ?: collected.toMap()
-            _isPingingAll.value = false
-            _lastPingRefreshAtMs.value = System.currentTimeMillis()
-            if (!isPureWarp && activeId != null) {
-                results[activeId]?.let { activeMs ->
-                    _activePingState.value = ActivePingState(
-                        pingMs = activeMs,
-                        isTesting = false,
-                        viaTunnel = false,
-                        targetKey = activeId
-                    )
+                if (finalSpeeds.isNotEmpty()) {
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfileSpeedsBatch(finalSpeeds)
+                    }
                 }
-            }
-            if (results.isNotEmpty()) {
-                withTimeoutOrNull(4_000L) {
-                    repository.updateProfilePingsBatch(results)
+                updatedList = applySpeedResultsToProfiles(list, finalSpeeds)
+                reachableCount = finalSpeeds.values.count { it.pingMs > 0 || it.speedKbps > 0 }
+                measuredSpeedNodes = finalSpeeds.values.count { it.speedKbps > 0 }
+                peakSpeedKbps = finalSpeeds.values.maxOfOrNull { it.speedKbps }?.takeIf { it > 0 } ?: 0
+            } else {
+                val measured = withTimeoutOrNull(60_000L) {
+                    LatencyProber.measureAllHiddify(appContext, list, curSettings) { id, pingMs ->
+                        if (id.isNotBlank()) {
+                            collectedPings[id] = pingMs
+                        }
+                        if (!isPureWarp && id == activeId) {
+                            _activePingState.value = ActivePingState(
+                                pingMs = pingMs,
+                                speedKbps = activeProfile.value?.lastSpeedKbps ?: LatencyProber.SPEED_UNTESTED,
+                                isTesting = false,
+                                viaTunnel = useProxyUrlTest,
+                                targetKey = id
+                            )
+                            _pingingIds.value = _pingingIds.value - id
+                        }
+                    }
                 }
+                val results = measured ?: collectedPings.toMap()
+                _isPingingAll.value = false
+                _lastPingRefreshAtMs.value = System.currentTimeMillis()
+                if (!isPureWarp && activeId != null) {
+                    results[activeId]?.let { activeMs ->
+                        _activePingState.value = ActivePingState(
+                            pingMs = activeMs,
+                            speedKbps = activeProfile.value?.lastSpeedKbps ?: LatencyProber.SPEED_UNTESTED,
+                            isTesting = false,
+                            viaTunnel = useProxyUrlTest,
+                            targetKey = activeId
+                        )
+                    }
+                }
+                if (results.isNotEmpty()) {
+                    withTimeoutOrNull(4_000L) {
+                        repository.updateProfilePingsBatch(results)
+                    }
+                }
+                updatedList = list.map { it.copy(lastPingMs = results[it.id] ?: it.lastPingMs) }
+                reachableCount = results.values.count { it > 0 }
             }
-            val reachable = results.values.count { it > 0 }
-            val curSettings = settings.value
+
             val isDisconnected = connectionState.value == ConnectionState.DISCONNECTED ||
                 connectionState.value == ConnectionState.ERROR
             if (curSettings.selectionModeEnum != SelectionMode.MANUAL &&
-                results.isNotEmpty() &&
+                (collectedPings.isNotEmpty() || collectedSpeeds.isNotEmpty() || reachableCount > 0) &&
                 (!silent || isDisconnected)
             ) {
-                val updated = list.map { it.copy(lastPingMs = results[it.id] ?: it.lastPingMs) }
                 val lp = localPrefs.value
-                val verified = activeCachedVerifiedIds(curSettings, lp.customServiceTiles, updated)
+                val verified = activeCachedVerifiedIds(curSettings, lp.customServiceTiles, updatedList)
                 val pool = if (!verified.isNullOrEmpty()) {
-                    updated.filter { it.id in verified }.ifEmpty { updated }
+                    updatedList.filter { it.id in verified }.ifEmpty { updatedList }
                 } else {
-                    updated
+                    updatedList
                 }
                 LatencyProber.selectBestNode(
                     profiles = pool,
@@ -1280,13 +1560,36 @@ class HasuapViewModel(
                 }
             }
             if (silent) {
-                LiveLogBuffer.d("AutoPing", "Auto-refreshed latency: $reachable/${list.size} reachable")
+                LiveLogBuffer.d("AutoPing", "Auto-refreshed probes: $reachableCount/${list.size} reachable")
+            } else if (useSpeedProbe && peakSpeedKbps > 0) {
+                emitMessage(
+                    String.format(
+                        currentStrings().msgSpeedTestDone,
+                        measuredSpeedNodes,
+                        peakSpeedKbps / 1000.0
+                    )
+                )
             } else {
-                emitMessage(String.format(currentStrings().msgPingDone, reachable))
+                emitMessage(String.format(currentStrings().msgPingDone, reachableCount))
             }
         } finally {
             _isPingingAll.value = false
         }
+    }
+
+    private fun shouldUseSpeedProbe(cfg: TunnelSettings): Boolean =
+        cfg.autoSelectConfig.strategyEnum == AutoSelectStrategy.MAX_SPEED &&
+            cfg.autoSelectConfig.realProxyUrlTest
+
+    private fun applySpeedResultsToProfiles(
+        profiles: List<VpnProfile>,
+        results: Map<String, ProxySpeedResult>
+    ): List<VpnProfile> = profiles.map { p ->
+        val res = results[p.id] ?: return@map p
+        p.copy(
+            lastPingMs = if (res.pingMs != LatencyProber.PING_UNTESTED) res.pingMs else p.lastPingMs,
+            lastSpeedKbps = if (res.speedKbps != LatencyProber.SPEED_UNTESTED) res.speedKbps else p.lastSpeedKbps
+        )
     }
 
     // --- Service Availability Diagnostics (YouTube, Telegram, Discord, X, AI, etc.) ---
@@ -1573,7 +1876,7 @@ class HasuapViewModel(
                 ?: ServiceReachabilityChecker.targets.first()
         }
 
-        val allProfiles = profiles.value
+        val allProfiles = activePool()
         val scoped = when (state.scopeKey) {
             ServicePickerUiState.SCOPE_ALL -> allProfiles
             ServicePickerUiState.SCOPE_FAVORITES -> allProfiles.filter { it.favorite }
@@ -1860,6 +2163,8 @@ class HasuapViewModel(
                     name = finalName,
                     url = cleanUrl,
                     autoUpdateHours = fetched.updateIntervalHours ?: intervalHours.coerceIn(0, 720),
+                    enabled = true,
+                    webPageUrl = fetched.webPageUrl.orEmpty(),
                     uploadBytes = fetched.uploadBytes,
                     downloadBytes = fetched.downloadBytes,
                     totalBytes = fetched.totalBytes,
@@ -1904,7 +2209,8 @@ class HasuapViewModel(
                         totalBytes = fetched.totalBytes,
                         expireEpochSec = fetched.expireEpochSec,
                         nodeCount = fetched.profiles.size,
-                        lastUpdatedEpochSec = System.currentTimeMillis() / 1000L
+                        lastUpdatedEpochSec = System.currentTimeMillis() / 1000L,
+                        webPageUrl = fetched.webPageUrl.orEmpty().ifBlank { sub.webPageUrl }
                     )
                 )
                 emitMessage(String.format(currentStrings().msgSubUpdated, fetched.profiles.size))
@@ -1915,7 +2221,7 @@ class HasuapViewModel(
     }
 
     fun refreshAllSubscriptions() {
-        val list = subscriptions.value
+        val list = subscriptions.value.filter { it.enabled }.ifEmpty { subscriptions.value }
         if (list.isEmpty()) return
         safeLaunch {
             _isRefreshingSubs.value = true
@@ -1932,7 +2238,8 @@ class HasuapViewModel(
                                 totalBytes = fetched.totalBytes,
                                 expireEpochSec = fetched.expireEpochSec,
                                 nodeCount = fetched.profiles.size,
-                                lastUpdatedEpochSec = System.currentTimeMillis() / 1000L
+                                lastUpdatedEpochSec = System.currentTimeMillis() / 1000L,
+                                webPageUrl = fetched.webPageUrl.orEmpty().ifBlank { sub.webPageUrl }
                             )
                         )
                         totalNodes += fetched.profiles.size
@@ -1941,6 +2248,134 @@ class HasuapViewModel(
                 emitMessage(String.format(currentStrings().msgSubUpdated, totalNodes))
             } finally {
                 _isRefreshingSubs.value = false
+            }
+        }
+    }
+
+    fun toggleSubscriptionEnabled(sub: Subscription) {
+        val nextEnabled = !sub.enabled
+        safeLaunch {
+            repository.setSubscriptionEnabled(sub.id, nextEnabled)
+                .onSuccess {
+                    val msg = if (nextEnabled) {
+                        String.format(currentStrings().msgSubResumed, sub.name)
+                    } else {
+                        String.format(currentStrings().msgSubPaused, sub.name)
+                    }
+                    emitMessage(msg)
+
+                    val snap = localVault.currentSnapshot()
+                    val updatedPool = ProxiesGrouping.filterActivePoolProfiles(snap.profiles, snap.subscriptions)
+                    val cfg = snap.settings
+                    val hasWarpDirect = cfg.warpConfig.enabled && cfg.warpConfig.modeEnum == WarpMode.DIRECT
+                    val selectedProfileBelongedToPausedSub = !nextEnabled &&
+                        snap.profiles.firstOrNull { it.id == localPrefs.value.selectedProfileId }?.subscriptionId == sub.id
+                    if (selectedProfileBelongedToPausedSub) {
+                        val replacement = LatencyProber.selectBestNode(
+                            profiles = updatedPool,
+                            settings = cfg,
+                            currentSelectedId = null
+                        )
+                        prefsRepo.setSelectedProfileId(replacement?.id)
+                    }
+                    val curConn = connectionState.value
+                    if (!nextEnabled && !hasWarpDirect &&
+                        (curConn == ConnectionState.CONNECTED || curConn == ConnectionState.CONNECTING)
+                    ) {
+                        if (updatedPool.isEmpty()) {
+                            HasuapVpnService.stop(appContext)
+                        } else if (selectedProfileBelongedToPausedSub || cfg.selectionModeEnum != SelectionMode.MANUAL) {
+                            launchTunnelAfterPermission(overrideSettings = cfg, skipAutoProbe = true)
+                        }
+                    }
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: currentStrings().msgValidationError) }
+        }
+    }
+
+    fun updateSubscriptionDetails(
+        sub: Subscription,
+        name: String,
+        url: String,
+        intervalHours: Int,
+        webPageUrl: String,
+        refreshAfterSave: Boolean
+    ) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.length < 8) {
+            emitMessage(currentStrings().msgValidationError)
+            return
+        }
+        val cleanWeb = SubscriptionFetcher.parseWebPageUrl(webPageUrl).orEmpty()
+        if (webPageUrl.isNotBlank() && cleanWeb.isBlank()) {
+            emitMessage(currentStrings().msgValidationError)
+            return
+        }
+        val updated = sub.copy(
+            name = name.trim().ifBlank { sub.name.ifBlank { "Subscription" } }.take(160),
+            url = cleanUrl.take(2048),
+            autoUpdateHours = intervalHours.coerceIn(0, 720),
+            webPageUrl = cleanWeb
+        )
+        safeLaunch {
+            repository.updateSubscription(updated)
+                .onSuccess {
+                    if (refreshAfterSave) {
+                        refreshSubscription(updated)
+                    } else {
+                        emitMessage(currentStrings().msgSubSaved)
+                    }
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: currentStrings().msgValidationError) }
+        }
+    }
+
+    fun pingSubscriptionNodes(sub: Subscription) {
+        val nodes = profiles.value.filter { it.subscriptionId == sub.id }
+        if (nodes.isEmpty()) return
+        safeLaunch {
+            val nodeIds = nodes.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
+            _pingingIds.update { it + nodeIds }
+            val cfg = settings.value
+            try {
+                if (shouldUseSpeedProbe(cfg)) {
+                    val measured = withTimeoutOrNull(90_000L) {
+                        LatencyProber.measureAllSpeeds(appContext, nodes, cfg) { id, _ ->
+                            if (id.isNotBlank()) {
+                                _pingingIds.update { cur -> cur - id }
+                            }
+                        }
+                    } ?: emptyMap()
+                    if (measured.isNotEmpty()) {
+                        withTimeoutOrNull(4_000L) {
+                            repository.updateProfileSpeedsBatch(measured)
+                        }
+                    }
+                    val ok = measured.values.count { it.speedKbps > 0 }
+                    val peak = measured.values.maxOfOrNull { it.speedKbps }?.takeIf { it > 0 } ?: 0
+                    if (peak > 0) {
+                        emitMessage(String.format(currentStrings().msgSpeedTestDone, ok, peak / 1000.0))
+                    } else {
+                        emitMessage(String.format(currentStrings().msgPingDone, measured.values.count { it.pingMs > 0 }))
+                    }
+                } else {
+                    val measured = withTimeoutOrNull(45_000L) {
+                        LatencyProber.measureAllHiddify(appContext, nodes, cfg) { id, _ ->
+                            if (id.isNotBlank()) {
+                                _pingingIds.update { cur -> cur - id }
+                            }
+                        }
+                    } ?: emptyMap()
+                    if (measured.isNotEmpty()) {
+                        withTimeoutOrNull(4_000L) {
+                            repository.updateProfilePingsBatch(measured)
+                        }
+                    }
+                    val reachable = measured.values.count { it > 0 }
+                    emitMessage(String.format(currentStrings().msgPingDone, reachable))
+                }
+            } finally {
+                _pingingIds.update { it - nodeIds }
             }
         }
     }
@@ -2016,12 +2451,13 @@ class HasuapViewModel(
                         emitMessage(String.format(currentStrings().msgServiceAutoTargetSaved, resolved.name))
                     }
                     val curState = connectionState.value
+                    val livePool = activePool()
                     if (reconnectIfActive &&
                         (curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING) &&
-                        profiles.value.isNotEmpty()
+                        livePool.isNotEmpty()
                     ) {
                         val hasCache = resolved != null &&
-                            activeCachedVerifiedIds(next, customTiles, profiles.value) != null
+                            activeCachedVerifiedIds(next, customTiles, livePool) != null
                         launchTunnelAfterPermission(
                             overrideSettings = next,
                             skipAutoProbe = hasCache || resolved == null,
@@ -2056,7 +2492,7 @@ class HasuapViewModel(
                 ?: ServiceReachabilityChecker.targets.first()
         }
 
-        if (profiles.value.isEmpty()) {
+        if (activePool().isEmpty()) {
             emitMessage(currentStrings().servicePickerNoServers)
             return
         }
@@ -2113,11 +2549,12 @@ class HasuapViewModel(
             }
             repository.saveTunnelSettings(next)
                 .onSuccess {
-                    val verifiedIds = activeCachedVerifiedIds(next, customTiles, profiles.value)
+                    val poolAll = activePool()
+                    val verifiedIds = activeCachedVerifiedIds(next, customTiles, poolAll)
                     val pool = if (!verifiedIds.isNullOrEmpty()) {
-                        profiles.value.filter { it.id in verifiedIds }.ifEmpty { profiles.value }
+                        poolAll.filter { it.id in verifiedIds }.ifEmpty { poolAll }
                     } else {
-                        profiles.value
+                        poolAll
                     }
                     if (next.selectionModeEnum != SelectionMode.MANUAL && pool.isNotEmpty()) {
                         LatencyProber.selectBestNode(
@@ -2128,7 +2565,7 @@ class HasuapViewModel(
                             prefsRepo.setSelectedProfileId(best.id)
                         }
                     }
-                    if (connectionState.value == ConnectionState.CONNECTED && profiles.value.isNotEmpty()) {
+                    if (connectionState.value == ConnectionState.CONNECTED && poolAll.isNotEmpty()) {
                         val targetChangedToNewService = nextKey != null && prevKey != nextKey && verifiedIds == null
                         launchTunnelAfterPermission(
                             overrideSettings = next,
@@ -2321,11 +2758,12 @@ class HasuapViewModel(
                 val pkg = ai.packageName ?: return@forEach
                 if (pkg == appContext.packageName || byPkg.containsKey(pkg)) return@forEach
                 val flags = ai.applicationInfo?.flags ?: 0
+                val uid = ai.applicationInfo?.uid ?: 0
                 val isSystem = (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
                 val label = runCatching { ri.loadLabel(pm)?.toString().orEmpty() }
                     .getOrDefault("")
                     .ifBlank { pkg }
-                byPkg[pkg] = InstalledAppInfo(pkg, label, isSystem)
+                byPkg[pkg] = InstalledAppInfo(pkg, label, isSystem, uid)
             }
 
             // Include any additional packages visible without QUERY_ALL_PACKAGES (e.g. visible system apps)
@@ -2337,7 +2775,7 @@ class HasuapViewModel(
                 val label = runCatching { pm.getApplicationLabel(appInfo)?.toString().orEmpty() }
                     .getOrDefault("")
                     .ifBlank { pkg }
-                byPkg[pkg] = InstalledAppInfo(pkg, label, isSystem)
+                byPkg[pkg] = InstalledAppInfo(pkg, label, isSystem, appInfo.uid)
             }
 
             val apps = byPkg.values.sortedBy { it.label.lowercase() }
@@ -2435,6 +2873,27 @@ class HasuapViewModel(
 
     fun setDynamicColor(enabled: Boolean) {
         safeLaunch { prefsRepo.setDynamicColor(enabled) }
+    }
+
+    fun setSideMarginDp(marginDp: Int) {
+        safeLaunch { prefsRepo.setSideMarginDp(marginDp) }
+    }
+
+    fun setUiScalePercent(scalePercent: Int) {
+        safeLaunch { prefsRepo.setUiScalePercent(scalePercent) }
+    }
+
+    fun setInterfaceCustomization(sideMarginDp: Int, uiScalePercent: Int) {
+        safeLaunch { prefsRepo.setInterfaceCustomization(sideMarginDp, uiScalePercent) }
+    }
+
+    fun resetInterfaceCustomization() {
+        safeLaunch {
+            prefsRepo.setInterfaceCustomization(
+                sideMarginDp = com.example.data.LocalAppPrefs.DEFAULT_SIDE_MARGIN_DP,
+                uiScalePercent = com.example.data.LocalAppPrefs.DEFAULT_UI_SCALE_PERCENT
+            )
+        }
     }
 
     fun setPingAutoRefresh(enabled: Boolean, minutes: Int) {

@@ -287,6 +287,18 @@ class HasuapVpnService : VpnService() {
                 val probeEndpoint = intent.getStringExtra(EXTRA_PROBE_ENDPOINT).orEmpty()
                     .trim()
                     .ifBlank { DEFAULT_PROBE_ENDPOINT }
+                val tagMap = intent.getStringArrayListExtra(EXTRA_TAG_ID_SPECS)
+                    .orEmpty()
+                    .mapNotNull { entry ->
+                        val sep = entry.indexOf('|')
+                        if (sep > 0 && sep < entry.lastIndex) {
+                            entry.substring(0, sep) to entry.substring(sep + 1)
+                        } else {
+                            null
+                        }
+                    }
+                    .toMap()
+                SingBoxCoreBridge.setProfileTagMapping(tagMap)
 
                 currentNodeName = nodeName
                 currentMtu = mtu
@@ -1240,6 +1252,7 @@ class HasuapVpnService : VpnService() {
         const val EXTRA_AUTO_RECONNECT_ON_DROP = "extra_auto_reconnect_on_drop"
         const val EXTRA_DROP_CHECK_INTERVAL_SEC = "extra_drop_check_interval_sec"
         const val EXTRA_PROBE_ENDPOINT = "extra_probe_endpoint"
+        const val EXTRA_TAG_ID_SPECS = "extra_tag_id_specs"
 
         private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
         val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -1331,8 +1344,10 @@ class HasuapVpnService : VpnService() {
             xrayReadyPort: Int = 0,
             xrayNodeCount: Int = 0,
             stealth: StealthKeepAliveConfig = StealthKeepAliveConfig(),
-            probeEndpoint: String = DEFAULT_PROBE_ENDPOINT
+            probeEndpoint: String = DEFAULT_PROBE_ENDPOINT,
+            profileIdByTag: Map<String, String> = emptyMap()
         ) {
+            SingBoxCoreBridge.setProfileTagMapping(profileIdByTag)
             val configDir = File(context.applicationContext.filesDir, "sing-box").apply { mkdirs() }
             val activeFile = File(configDir, "active_config.json")
             val fallbackFile = File(configDir, "fallback_config.json")
@@ -1386,6 +1401,12 @@ class HasuapVpnService : VpnService() {
                 putExtra(EXTRA_AUTO_RECONNECT_ON_DROP, stealth.autoReconnectOnDrop)
                 putExtra(EXTRA_DROP_CHECK_INTERVAL_SEC, stealth.sanitizedDropCheckIntervalSec)
                 putExtra(EXTRA_PROBE_ENDPOINT, probeEndpoint)
+                if (profileIdByTag.isNotEmpty()) {
+                    putStringArrayListExtra(
+                        EXTRA_TAG_ID_SPECS,
+                        ArrayList(profileIdByTag.entries.map { (tag, id) -> "$tag|$id" })
+                    )
+                }
                 if (ruleSetDownloads.isNotEmpty()) {
                     putStringArrayListExtra(
                         EXTRA_RULESET_SPECS,

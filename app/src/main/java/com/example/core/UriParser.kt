@@ -557,7 +557,8 @@ object UriParser {
             3 -> "$clean="
             else -> clean
         }
-        val bytes = Base64.decode(padded, Base64.DEFAULT)
+        val bytes = runCatching { Base64.decode(padded, Base64.DEFAULT) }.getOrNull()
+            ?: java.util.Base64.getDecoder().decode(padded)
         String(bytes, Charsets.UTF_8)
     }.getOrNull()
 

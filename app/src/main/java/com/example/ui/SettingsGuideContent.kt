@@ -145,8 +145,9 @@ object SettingsGuideCatalog {
         SettingsGuideChapter(
             id = "appearance",
             title = "Внешний вид",
-            summary = "Язык интерфейса, светлая/тёмная тема и динамические цвета Material You",
+            summary = "Язык, тема, цвета Material You, ширина боковых отступов и масштаб интерфейса",
             icon = GuideChapterIcon.APPEARANCE,
+            targetSection = SettingsSection.INTERFACE,
             items = listOf(
                 SettingsGuideItem(
                     title = "Язык интерфейса",
@@ -159,6 +160,10 @@ object SettingsGuideCatalog {
                 SettingsGuideItem(
                     title = "Динамические цвета Material You",
                     description = "На Android 12 и новее подбирает палитру кнопок и карточек под цвета ваших обоев."
+                ),
+                SettingsGuideItem(
+                    title = "Кастомизация интерфейса (отступы и масштаб)",
+                    description = "Позволяет отдельно настроить ширину боковых отступов (4–32 dp) и общий размер интерфейса (85–120%) с живым предпросмотром."
                 )
             )
         ),
@@ -273,8 +278,20 @@ object SettingsGuideCatalog {
                     description = "Отсекает слишком медленные серверы с задержкой выше указанной (0 = без ограничений)."
                 ),
                 SettingsGuideItem(
+                    title = "Реальная URLTest-проверка через прокси (Hiddify)",
+                    description = "Включает сквозной HTTP-запрос generate_204 через сам прокси-узел (с быстрым TCP-отсевом мёртвых адресов), а при работе VPN подтягивает живые задержки и переключения групп прямо из ядра."
+                ),
+                SettingsGuideItem(
+                    title = "Свежесть пинга (TTL), anti-flap и фильтр шума",
+                    description = "Если пинг устарел дольше TTL (по умолчанию 5 мин), подключение само освежает замеры. Anti-flap добавляет затухающий штраф недавно упавшим узлам, а фильтр шума скрывает строки подписки (info, трафик) и localhost."
+                ),
+                SettingsGuideItem(
+                    title = "Три стратегии: Hiddify, По скорости и Меньше переключений",
+                    description = "«Hiddify» — баланс (порог 50 мс, 300с). «По скорости» — скачивает тестовый фрагмент через каждый сервер и выбирает узел с максимальной реальной скоростью интернета в Мбит/с (при отсутствии замера временно опирается на пинг; TTL 2 мин, 120с). «Меньше переключений» — удерживает стабильный рабочий сервер без лишних прыжков (порог 250 мс, 600с, TTL 15 мин, не рвёт сокеты)."
+                ),
+                SettingsGuideItem(
                     title = "Приоритеты, регионы и исключения",
-                    description = "Приоритет избранных со звёздочкой, сортировка резерва по пингу, сброс зависших сокетов при смене, приоритет тегов (NL, DE) и фильтр служебных строк (info, expire, трафик)."
+                    description = "Приоритет избранных со звёздочкой, сортировка резерва по пингу, сброс зависших сокетов при смене, приоритет тегов (NL, DE) и свои слова исключения."
                 )
             )
         ),
@@ -501,8 +518,9 @@ object SettingsGuideCatalog {
         SettingsGuideChapter(
             id = "appearance",
             title = "Appearance",
-            summary = "App language, light/dark theme mode, and Material You wallpaper palette",
+            summary = "Language, theme mode, Material You colors, side margin width, and UI scale",
             icon = GuideChapterIcon.APPEARANCE,
+            targetSection = SettingsSection.INTERFACE,
             items = listOf(
                 SettingsGuideItem(
                     title = "Language",
@@ -511,6 +529,10 @@ object SettingsGuideCatalog {
                 SettingsGuideItem(
                     title = "Theme Mode & Dynamic Color",
                     description = "Choose System, Light, or Dark theme, and toggle Material You wallpaper colors on Android 12+."
+                ),
+                SettingsGuideItem(
+                    title = "Interface Customization (Margins & Scale)",
+                    description = "Adjust horizontal side margin width (4–32 dp) and overall UI size (85–120%) with a live layout preview."
                 )
             )
         ),
@@ -605,8 +627,20 @@ object SettingsGuideCatalog {
                     description = "UrlTest (default 50 ms) applies to Fastest mode and switches when another node is faster by at least that margin. Fallback (default 300 ms) keeps your primary node steady unless it fails or latency spikes."
                 ),
                 SettingsGuideItem(
+                    title = "Real Proxy URLTest (Hiddify Strategy)",
+                    description = "Runs an end-to-end HTTP generate_204 probe through each proxy node (after a fast TCP pre-filter) and syncs live sing-box urltest/fallback switches without restarting the tunnel."
+                ),
+                SettingsGuideItem(
+                    title = "Ping Freshness TTL, Anti-Flap & Noise Filter",
+                    description = "Re-probes automatically when cached pings exceed TTL (5m default), applies a decaying penalty to recently dropped/failed nodes, and auto-skips subscription info banners."
+                ),
+                SettingsGuideItem(
+                    title = "Three Strategies: Hiddify, Max Speed & Fewer Switches",
+                    description = "«Hiddify» balances speed and stability (50 ms, 300s). «Max Speed» downloads a bounded test payload through each server to pick the highest real internet Mbps throughput (falling back to latency until speed data exists; 2m TTL, 120s). «Fewer Switches» holds a healthy node steady with wide hysteresis (250 ms, 600s, 15m TTL) for uninterrupted sessions."
+                ),
+                SettingsGuideItem(
                     title = "Max Ping, Priorities & Exclusions",
-                    description = "Filter slow nodes, prioritize starred favorites, sort fallbacks by ping, reset sockets on switch, prefer region tags (NL, DE), and exclude info/expire rows."
+                    description = "Filter slow nodes, prioritize starred favorites, sort fallbacks by ping, reset sockets on switch, prefer region tags (NL, DE), and exclude custom keywords."
                 )
             )
         ),

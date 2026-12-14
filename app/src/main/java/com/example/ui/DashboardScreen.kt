@@ -104,6 +104,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.LatencyProber
+import com.example.core.ProxiesGrouping
 import com.example.data.CoreEnginePreference
 import com.example.data.TunnelMode
 import com.example.i18n.LocalStrings
@@ -119,6 +120,7 @@ import com.example.model.TrafficSnapshot
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.model.WarpMode
+import com.example.ui.theme.LocalHorizontalMargin
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoTextStyle
 import com.example.viewmodel.ActivePingState
@@ -180,7 +182,10 @@ fun DashboardScreen(
     val strings = LocalStrings.current
     val haptic = LocalHapticFeedback.current
     var isSubscriptionExpanded by remember { mutableStateOf(false) }
-    val profileCount = profiles.size
+    val activePoolProfiles = remember(profiles, subscriptions) {
+        ProxiesGrouping.filterActivePoolProfiles(profiles, subscriptions)
+    }
+    val profileCount = activePoolProfiles.size
     val isPureWarp = settings.warpConfig.enabled &&
         settings.warpConfig.modeEnum == WarpMode.DIRECT
     val activeTargetKey = if (isPureWarp) {
@@ -199,29 +204,35 @@ fun DashboardScreen(
         isPureWarp -> LatencyProber.PING_UNTESTED
         else -> activeProfile?.lastPingMs ?: LatencyProber.PING_UNTESTED
     }
+    val displayActiveSpeedKbps = when {
+        isPureWarp -> LatencyProber.SPEED_UNTESTED
+        matchingActivePing != null && matchingActivePing.speedKbps != LatencyProber.SPEED_UNTESTED ->
+            matchingActivePing.speedKbps
+        else -> activeProfile?.lastSpeedKbps ?: LatencyProber.SPEED_UNTESTED
+    }
     val isActivePingViaTunnel = matchingActivePing?.viaTunnel == true &&
         connectionState == ConnectionState.CONNECTED
 
-    // Resolve the currently active subscription and all its servers
-    val activeSubId = remember(activeProfile, profiles, subscriptions) {
+    // Resolve the currently active subscription and all its servers (excluding paused subs)
+    val activeSubId = remember(activeProfile, activePoolProfiles, subscriptions) {
         val fromActive = activeProfile?.subscriptionId?.takeIf { it.isNotBlank() }
         when {
             fromActive != null -> fromActive
             activeProfile != null -> null // Active node is standalone
             else -> subscriptions.firstOrNull { sub ->
-                profiles.any { it.subscriptionId == sub.id }
+                sub.enabled && activePoolProfiles.any { it.subscriptionId == sub.id }
             }?.id
         }
     }
     val activeSubscription = remember(activeSubId, subscriptions) {
         if (activeSubId == null) null else subscriptions.firstOrNull { it.id == activeSubId }
     }
-    val subscriptionNodes = remember(profiles, activeSubId) {
+    val subscriptionNodes = remember(activePoolProfiles, activeSubId) {
         val scoped = if (activeSubId != null) {
-            profiles.filter { it.subscriptionId == activeSubId }
+            activePoolProfiles.filter { it.subscriptionId == activeSubId }
         } else {
-            val standalone = profiles.filter { it.subscriptionId.isNullOrBlank() }
-            standalone.ifEmpty { profiles }
+            val standalone = activePoolProfiles.filter { it.subscriptionId.isNullOrBlank() }
+            standalone.ifEmpty { activePoolProfiles }
         }
         scoped.sortedWith(
             compareBy<VpnProfile>(
@@ -255,12 +266,13 @@ fun DashboardScreen(
         }
     }
 
+    val sideMargin = LocalHorizontalMargin.current
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                .widthIn(max = 800.dp),
+            contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Header
@@ -423,11 +435,11 @@ fun DashboardScreen(
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerLowest
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onOpenServicePicker(activeTargetService?.id, false)
@@ -660,6 +672,7 @@ fun DashboardScreen(
                                         PingBadge(
                                             pingMs = displayActivePingMs,
                                             isTesting = isTestingActive,
+                                            speedKbps = displayActiveSpeedKbps,
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onPingActiveServer()
@@ -872,6 +885,7 @@ fun DashboardScreen(
                                                 PingBadge(
                                                     pingMs = if (isSelected) displayActivePingMs else node.lastPingMs,
                                                     isTesting = node.id in pingingIds || (isSelected && isTestingActive),
+                                                    speedKbps = if (isSelected) displayActiveSpeedKbps else node.lastSpeedKbps,
                                                     onClick = {
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         if (isSelected && connectionState == ConnectionState.CONNECTED) {
@@ -935,13 +949,13 @@ fun DashboardScreen(
                                         onOpenTileEditor(TileEditorTab.QUICK_SETUP)
                                     },
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(40.dp)
                                         .testTag("quick_setup_edit_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
                                         contentDescription = strings.tilesEditButton,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -982,7 +996,7 @@ fun DashboardScreen(
                         Surface(
                             onClick = { onOpenTileEditor(TileEditorTab.QUICK_SETUP) },
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -1039,7 +1053,7 @@ fun DashboardScreen(
                     activeTileIds = activeServiceTileIds,
                     customServiceTiles = customServiceTiles,
                     canUseTunnelProxy = connectionState == ConnectionState.CONNECTED && mixedProxyActive,
-                    hasServers = profiles.isNotEmpty(),
+                    hasServers = activePoolProfiles.isNotEmpty(),
                     onCheckAll = onCheckAllServices,
                     onStopCheck = onStopServiceCheck,
                     onCheckSingle = onCheckSingleService,
@@ -1304,7 +1318,7 @@ private fun ConnectionOrbitCard(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        shape = RoundedCornerShape(30.dp)
+        shape = RoundedCornerShape(28.dp)
     ) {
         Column(
             modifier = Modifier
@@ -1717,7 +1731,7 @@ private fun QuickToggleTile(
     Surface(
         onClick = onClick,
         color = bg,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = modifier.height(60.dp)
     ) {
         Row(
@@ -1835,7 +1849,7 @@ private fun TelemetryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                     .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {

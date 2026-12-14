@@ -107,6 +107,7 @@ import com.example.model.LogEntry
 import com.example.model.LogLevel
 import com.example.model.TunStack
 import com.example.model.TunnelSettings
+import com.example.ui.theme.LocalHorizontalMargin
 import com.example.ui.theme.MonoTextStyle
 import com.example.vpn.SingBoxCoreBridge
 import com.example.vpn.XrayCoreBridge
@@ -161,11 +162,12 @@ internal fun HwidSettingsSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // Master HWID switch & value
@@ -494,11 +496,12 @@ internal fun CoreNetworkSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
@@ -750,11 +753,12 @@ internal fun BackupSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
@@ -891,11 +895,12 @@ internal fun AccountSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 if (user == null) {
@@ -1106,7 +1111,7 @@ internal fun AccountSubScreen(
                     if (hasLocalDataToMigrate) {
                         item {
                             Card(
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(24.dp),
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                                 )
@@ -1249,8 +1254,9 @@ internal fun LiveLogsSubScreen(
             }
         )
 
+        val sideMargin = LocalHorizontalMargin.current
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = sideMargin),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
@@ -1360,10 +1366,11 @@ internal fun JsonInspectorSubScreen(
             }
         )
 
+        val sideMargin = LocalHorizontalMargin.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = sideMargin, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ProtocolPill("${compiled.outboundCount} ${strings.jsonOutbounds}")
@@ -1377,7 +1384,7 @@ internal fun JsonInspectorSubScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = sideMargin, vertical = 6.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(10.dp),
@@ -1403,8 +1410,8 @@ internal fun JsonInspectorSubScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(12.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .padding(horizontal = sideMargin, vertical = 12.dp)
+                .clip(RoundedCornerShape(20.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                 .verticalScroll(rememberScrollState())
                 .horizontalScroll(rememberScrollState())
@@ -1426,7 +1433,7 @@ internal fun SubScreenBlockCard(
     content: @Composable () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(

@@ -204,7 +204,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 HasuapTheme(
                     themeMode = localPrefs.themeMode,
-                    dynamicColor = localPrefs.dynamicColor
+                    dynamicColor = localPrefs.dynamicColor,
+                    sideMarginDp = localPrefs.sanitizedSideMarginDp,
+                    uiScalePercent = localPrefs.sanitizedUiScalePercent
                 ) {
                     val readyPrefs = loadedPrefs
                     if (readyPrefs == null) {
@@ -763,6 +765,9 @@ private fun HasuapApp(
                         onAddSubscription = vm::addAndFetchSubscription,
                         onRefreshSubscription = vm::refreshSubscription,
                         onRefreshAllSubscriptions = vm::refreshAllSubscriptions,
+                        onToggleSubscriptionEnabled = vm::toggleSubscriptionEnabled,
+                        onUpdateSubscription = vm::updateSubscriptionDetails,
+                        onPingSubscription = vm::pingSubscriptionNodes,
                         onDeleteSubscription = vm::deleteSubscription,
                         onPickQrImage = launchQrPicker,
                         onImportFile = {
@@ -836,6 +841,10 @@ private fun HasuapApp(
                         onLanguageChange = vm::setLanguage,
                         onThemeModeChange = vm::setThemeMode,
                         onDynamicColorChange = vm::setDynamicColor,
+                        onSideMarginChange = vm::setSideMarginDp,
+                        onUiScaleChange = vm::setUiScalePercent,
+                        onApplyInterfaceCustomization = vm::setInterfaceCustomization,
+                        onResetInterfaceCustomization = vm::resetInterfaceCustomization,
                         onExportSingBoxJson = {
                             launchSafely { exportJsonLauncher.launch("hasuap-singbox-$dateStamp.json") }
                         },

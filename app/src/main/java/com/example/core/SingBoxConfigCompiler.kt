@@ -1,5 +1,6 @@
 package com.example.core
 
+import com.example.model.AutoSelectStrategy
 import com.example.model.Ipv6Mode
 import com.example.model.ProtocolType
 import com.example.model.RoutingRule
@@ -24,7 +25,8 @@ data class CompiledSingBoxResult(
     val outboundCount: Int,
     val routeRuleCount: Int,
     val lineCount: Int,
-    val warnings: List<String>
+    val warnings: List<String>,
+    val profileIdByTag: Map<String, String> = emptyMap()
 )
 
 data class CompiledSingBoxProbeBatch(
@@ -235,23 +237,62 @@ object SingBoxConfigCompiler {
                 autoPool = nonLowAuto
             }
             if (rulesCfg.preferFavorites) {
-                val favs = autoPool.filter { it.favorite && it.lastPingMs != LatencyProber.PING_TIMEOUT }
-                    .ifEmpty { autoPool.filter { it.favorite } }
+                val liveFavs = autoPool.filter { it.favorite && it.lastPingMs != LatencyProber.PING_TIMEOUT }
+                val hasAnyNonFavHealthy = autoPool.any { !it.favorite && it.lastPingMs != LatencyProber.PING_TIMEOUT }
+                val favs = when {
+                    liveFavs.isNotEmpty() -> liveFavs
+                    !hasAnyNonFavHealthy -> autoPool.filter { it.favorite }
+                    else -> emptyList()
+                }
                 if (favs.isNotEmpty()) autoPool = favs
             }
             val prefTokens = rulesCfg.preferredTokens()
             if (prefTokens.isNotEmpty()) {
-                val regionPool = autoPool.filter {
+                val liveRegions = autoPool.filter {
                     LatencyProber.matchesAnyToken(it, prefTokens) && it.lastPingMs != LatencyProber.PING_TIMEOUT
-                }.ifEmpty {
-                    autoPool.filter { LatencyProber.matchesAnyToken(it, prefTokens) }
+                }
+                val hasAnyOtherHealthy = autoPool.any {
+                    !LatencyProber.matchesAnyToken(it, prefTokens) && it.lastPingMs != LatencyProber.PING_TIMEOUT
+                }
+                val regionPool = when {
+                    liveRegions.isNotEmpty() -> liveRegions
+                    !hasAnyOtherHealthy -> autoPool.filter { LatencyProber.matchesAnyToken(it, prefTokens) }
+                    else -> emptyList()
                 }
                 if (regionPool.isNotEmpty()) autoPool = regionPool
             }
 
-            val autoTags = autoPool.mapNotNull { profileTagById[it.id] }.ifEmpty { nodeTags }
+            val strategy = rulesCfg.strategyEnum
+            val orderedAutoPool = if (strategy == AutoSelectStrategy.MAX_SPEED) {
+                autoPool.sortedWith(
+                    compareByDescending<VpnProfile> {
+                        HiddifyNodeHealthTracker.effectiveSpeedKbps(it, rulesCfg)
+                    }.thenBy {
+                        val score = HiddifyNodeHealthTracker.effectiveScoreMs(it, rulesCfg)
+                        if (it.lastPingMs in 1..60000) score else 90000
+                    }
+                )
+            } else {
+                autoPool
+            }
+            val autoTags = orderedAutoPool.mapNotNull { profileTagById[it.id] }.ifEmpty { nodeTags }
             val endpointUrl = settings.urlTestEndpoint.ifBlank { "https://www.gstatic.com/generate_204" }
             val intervalStr = "${settings.urlTestIntervalSec.coerceIn(30, 86400)}s"
+            val idleTimeoutStr = when (strategy) {
+                AutoSelectStrategy.MAX_SPEED -> "15m"
+                AutoSelectStrategy.FEWER_SWITCHES -> "60m"
+                else -> "30m"
+            }
+            val effectiveUrlTestTol = when (strategy) {
+                AutoSelectStrategy.MAX_SPEED -> minOf(settings.urlTestToleranceMs.coerceIn(10, 5000), 25)
+                AutoSelectStrategy.FEWER_SWITCHES -> maxOf(settings.urlTestToleranceMs.coerceIn(10, 5000), 250)
+                else -> settings.urlTestToleranceMs.coerceIn(10, 5000)
+            }
+            val effectiveInterrupt = if (strategy == AutoSelectStrategy.FEWER_SWITCHES) {
+                false
+            } else {
+                rulesCfg.interruptConnectionsOnSwitch
+            }
 
             outbounds.put(JSONObject().apply {
                 put("type", "urltest")
@@ -259,14 +300,15 @@ object SingBoxConfigCompiler {
                 put("outbounds", JSONArray(autoTags))
                 put("url", endpointUrl)
                 put("interval", intervalStr)
-                put("tolerance", settings.urlTestToleranceMs.coerceIn(10, 5000))
-                put("idle_timeout", "30m")
-                put("interrupt_exist_connections", rulesCfg.interruptConnectionsOnSwitch)
+                put("tolerance", effectiveUrlTestTol)
+                put("idle_timeout", idleTimeoutStr)
+                put("interrupt_exist_connections", effectiveInterrupt)
             })
 
             if (settings.selectionModeEnum == SelectionMode.FALLBACK) {
                 val prioritized = LatencyProber.prioritizeAutoCandidates(filteredCandidates, rulesCfg)
-                val orderedFallback = if (rulesCfg.fallbackSortByPing) {
+                val sortFallbackByPing = rulesCfg.fallbackSortByPing || strategy == AutoSelectStrategy.MAX_SPEED
+                val orderedFallback = if (sortFallbackByPing) {
                     prioritized.sortedWith(
                         compareBy<VpnProfile>(
                             { p ->
@@ -278,8 +320,16 @@ object SingBoxConfigCompiler {
                             },
                             { p -> if (prefTokens.isNotEmpty() && LatencyProber.matchesAnyToken(p, prefTokens)) 0 else 1 },
                             { p ->
+                                if (strategy == AutoSelectStrategy.MAX_SPEED) {
+                                    -HiddifyNodeHealthTracker.effectiveSpeedKbps(p, rulesCfg)
+                                } else {
+                                    0
+                                }
+                            },
+                            { p ->
+                                val score = HiddifyNodeHealthTracker.effectiveScoreMs(p, rulesCfg)
                                 when {
-                                    p.lastPingMs in 1..60000 -> p.lastPingMs
+                                    p.lastPingMs in 1..60000 -> score
                                     p.lastPingMs == -1 -> 90000
                                     else -> 99999
                                 }
@@ -288,6 +338,11 @@ object SingBoxConfigCompiler {
                     )
                 } else {
                     prioritized
+                }
+                val effectiveFallbackTol = when (strategy) {
+                    AutoSelectStrategy.MAX_SPEED -> minOf(rulesCfg.fallbackToleranceMs.coerceIn(50, 5000), 120)
+                    AutoSelectStrategy.FEWER_SWITCHES -> maxOf(rulesCfg.fallbackToleranceMs.coerceIn(50, 5000), 500)
+                    else -> rulesCfg.fallbackToleranceMs.coerceIn(50, 5000)
                 }
                 val orderedTags = orderedFallback
                     .mapNotNull { profileTagById[it.id] }
@@ -298,8 +353,9 @@ object SingBoxConfigCompiler {
                     put("outbounds", JSONArray(orderedTags))
                     put("url", endpointUrl)
                     put("interval", intervalStr)
-                    put("tolerance", rulesCfg.fallbackToleranceMs.coerceIn(50, 5000))
-                    put("interrupt_exist_connections", rulesCfg.interruptConnectionsOnSwitch)
+                    put("tolerance", effectiveFallbackTol)
+                    put("idle_timeout", idleTimeoutStr)
+                    put("interrupt_exist_connections", effectiveInterrupt)
                 })
             }
         }
@@ -359,12 +415,14 @@ object SingBoxConfigCompiler {
         })
 
         val formatted = root.toString(2)
+        val idByTag = profileTagById.entries.associate { (id, tag) -> tag to id }
         return CompiledSingBoxResult(
             json = formatted,
             outboundCount = outbounds.length() + endpoints.length(),
             routeRuleCount = ruleCount,
             lineCount = formatted.count { it == '\n' } + 1,
-            warnings = warnings
+            warnings = warnings,
+            profileIdByTag = idByTag
         )
     }
 

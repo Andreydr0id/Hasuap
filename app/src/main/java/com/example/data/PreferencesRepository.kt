@@ -205,15 +205,29 @@ data class LocalAppPrefs(
     val serviceTileIds: List<String>? = null,
     val customQuickTiles: List<CustomQuickTile> = emptyList(),
     val customServiceTiles: List<CustomServiceTile> = emptyList(),
-    val setupCompleted: Boolean = false
+    val setupCompleted: Boolean = false,
+    val sideMarginDp: Int = DEFAULT_SIDE_MARGIN_DP,
+    val uiScalePercent: Int = DEFAULT_UI_SCALE_PERCENT
 ) {
     val sanitizedPingAutoRefreshMinutes: Int
         get() = pingAutoRefreshMinutes.coerceIn(MIN_PING_AUTO_REFRESH_MIN, MAX_PING_AUTO_REFRESH_MIN)
+
+    val sanitizedSideMarginDp: Int
+        get() = sideMarginDp.coerceIn(MIN_SIDE_MARGIN_DP, MAX_SIDE_MARGIN_DP)
+
+    val sanitizedUiScalePercent: Int
+        get() = uiScalePercent.coerceIn(MIN_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT)
 
     companion object {
         const val DEFAULT_PING_AUTO_REFRESH_MIN = 5
         const val MIN_PING_AUTO_REFRESH_MIN = 1
         const val MAX_PING_AUTO_REFRESH_MIN = 1440
+        const val DEFAULT_SIDE_MARGIN_DP = 16
+        const val MIN_SIDE_MARGIN_DP = 4
+        const val MAX_SIDE_MARGIN_DP = 32
+        const val DEFAULT_UI_SCALE_PERCENT = 100
+        const val MIN_UI_SCALE_PERCENT = 85
+        const val MAX_UI_SCALE_PERCENT = 120
     }
 
     fun effectiveQuickSetupTileIds(): List<String> =
@@ -273,6 +287,8 @@ class PreferencesRepository(private val context: Context) {
         val CUSTOM_QUICK_TILES = stringPreferencesKey("custom_quick_tiles")
         val CUSTOM_SERVICE_TILES = stringPreferencesKey("custom_service_tiles")
         val SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
+        val SIDE_MARGIN_DP = intPreferencesKey("side_margin_dp")
+        val UI_SCALE_PERCENT = intPreferencesKey("ui_scale_percent")
     }
 
     private fun readStealth(p: Preferences): StealthKeepAliveConfig = StealthKeepAliveConfig(
@@ -323,7 +339,11 @@ class PreferencesRepository(private val context: Context) {
                 serviceTileIds = TileOrderManager.decodeTileCsv(p[Keys.SERVICE_CHECK_TILES]),
                 customQuickTiles = TileOrderManager.decodeCustomQuickTiles(p[Keys.CUSTOM_QUICK_TILES]),
                 customServiceTiles = TileOrderManager.decodeCustomServiceTiles(p[Keys.CUSTOM_SERVICE_TILES]),
-                setupCompleted = p[Keys.SETUP_COMPLETED] ?: false
+                setupCompleted = p[Keys.SETUP_COMPLETED] ?: false,
+                sideMarginDp = (p[Keys.SIDE_MARGIN_DP] ?: LocalAppPrefs.DEFAULT_SIDE_MARGIN_DP)
+                    .coerceIn(LocalAppPrefs.MIN_SIDE_MARGIN_DP, LocalAppPrefs.MAX_SIDE_MARGIN_DP),
+                uiScalePercent = (p[Keys.UI_SCALE_PERCENT] ?: LocalAppPrefs.DEFAULT_UI_SCALE_PERCENT)
+                    .coerceIn(LocalAppPrefs.MIN_UI_SCALE_PERCENT, LocalAppPrefs.MAX_UI_SCALE_PERCENT)
             )
         }
 
@@ -347,6 +367,25 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setDynamicColor(enabled: Boolean) {
         safeEdit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setSideMarginDp(marginDp: Int) {
+        val clean = marginDp.coerceIn(LocalAppPrefs.MIN_SIDE_MARGIN_DP, LocalAppPrefs.MAX_SIDE_MARGIN_DP)
+        safeEdit { it[Keys.SIDE_MARGIN_DP] = clean }
+    }
+
+    suspend fun setUiScalePercent(scalePercent: Int) {
+        val clean = scalePercent.coerceIn(LocalAppPrefs.MIN_UI_SCALE_PERCENT, LocalAppPrefs.MAX_UI_SCALE_PERCENT)
+        safeEdit { it[Keys.UI_SCALE_PERCENT] = clean }
+    }
+
+    suspend fun setInterfaceCustomization(sideMarginDp: Int, uiScalePercent: Int) {
+        val cleanMargin = sideMarginDp.coerceIn(LocalAppPrefs.MIN_SIDE_MARGIN_DP, LocalAppPrefs.MAX_SIDE_MARGIN_DP)
+        val cleanScale = uiScalePercent.coerceIn(LocalAppPrefs.MIN_UI_SCALE_PERCENT, LocalAppPrefs.MAX_UI_SCALE_PERCENT)
+        safeEdit {
+            it[Keys.SIDE_MARGIN_DP] = cleanMargin
+            it[Keys.UI_SCALE_PERCENT] = cleanScale
+        }
     }
 
     suspend fun setSetupCompleted(completed: Boolean) {

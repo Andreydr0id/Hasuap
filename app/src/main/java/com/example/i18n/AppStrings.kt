@@ -231,6 +231,8 @@ interface AppStrings {
     val ping: String
     val pingTimeout: String
     val pingUntested: String
+    val speedUnitMbps: String
+    val speedUnitKbps: String
     val save: String
     val cancel: String
     val close: String
@@ -241,6 +243,25 @@ interface AppStrings {
     val subUrlLabel: String
     val subIntervalLabel: String
     val fetchAndSave: String
+    val groupFavoritesTitle: String
+    val groupManualTitle: String
+    val subStatusActive: String
+    val subStatusPaused: String
+    val subPauseAction: String
+    val subResumeAction: String
+    val subViewServers: String
+    val subEditTitle: String
+    val subWebPageLabel: String
+    val subOpenPortal: String
+    val subQrCode: String
+    val subRefreshAfterSave: String
+    val subDeleteConfirmTitle: String
+    val subDeleteConfirmBody: String
+    val subAutoUpdateOff: String
+    val subAutoUpdateEvery: String
+    val subMoreActions: String
+    val subPortalMissingHint: String
+    val subPingNodes: String
     // Manual editor
     val editProfileTitle: String
     val newProfileTitle: String
@@ -428,9 +449,14 @@ interface AppStrings {
     val msgNeedServerOrWarp: String
     val msgVpnPermissionDenied: String
     val msgSubUpdated: String
+    val msgSubPaused: String
+    val msgSubResumed: String
+    val msgSubSaved: String
+    val msgAllSubsPaused: String
     val msgCloudCleared: String
     val msgValidationError: String
     val msgPingDone: String
+    val msgSpeedTestDone: String
     // Local mode & optional account
     val localModeBadge: String
     val localModeSubtitle: String
@@ -619,6 +645,24 @@ interface AppStrings {
     val autoSelectSaveApply: String
     val autoSelectResetDefaults: String
     val autoSelectRulesApplied: String
+    val autoSelectRealUrlTestTitle: String
+    val autoSelectRealUrlTestDesc: String
+    val autoSelectAntiFlapTitle: String
+    val autoSelectAntiFlapDesc: String
+    val autoSelectNoiseFilterTitle: String
+    val autoSelectNoiseFilterDesc: String
+    val autoSelectPingTtlLabel: String
+    val autoSelectPingTtlOff: String
+    val autoSelectStrategySection: String
+    val autoSelectStrategyHiddifyTitle: String
+    val autoSelectStrategyHiddifyDesc: String
+    val autoSelectStrategySpeedTitle: String
+    val autoSelectStrategySpeedDesc: String
+    val autoSelectStrategyStableTitle: String
+    val autoSelectStrategyStableDesc: String
+    val autoSelectStrategyLoaded: String
+    val autoSelectHiddifyPresetBtn: String
+    val autoSelectHiddifyPresetApplied: String
     // Service-targeted auto-selection
     val autoSelectServiceSection: String
     val autoSelectServiceToggleTitle: String
@@ -727,6 +771,24 @@ interface AppStrings {
     val settingsGuideAllTab: String
     val settingsGuideFaqTab: String
     val settingsGuideOpenSectionBtn: String
+    // Split Tunnel unified search add prompt
+    val splitAddPackageInline: String
+    // Interface Customization (margins & UI scale)
+    val interfaceTitle: String
+    val interfaceDesc: String
+    val interfaceSummaryFormat: String
+    val interfaceSideMarginTitle: String
+    val interfaceSideMarginDesc: String
+    val interfaceScaleTitle: String
+    val interfaceScaleDesc: String
+    val interfacePresetsTitle: String
+    val interfacePresetCompact: String
+    val interfacePresetStandard: String
+    val interfacePresetLarge: String
+    val interfacePreviewTitle: String
+    val interfacePreviewNodeTitle: String
+    val interfacePreviewNodeSub: String
+    val interfaceResetDefault: String
 }
 
 object RussianStrings : AppStrings {
@@ -935,6 +997,8 @@ object RussianStrings : AppStrings {
     override val ping = "Пинг"
     override val pingTimeout = "Таймаут"
     override val pingUntested = "—"
+    override val speedUnitMbps = "Мбит/с"
+    override val speedUnitKbps = "Кбит/с"
     override val save = "Сохранить"
     override val cancel = "Отмена"
     override val close = "Закрыть"
@@ -945,6 +1009,25 @@ object RussianStrings : AppStrings {
     override val subUrlLabel = "HTTPS URL подписки"
     override val subIntervalLabel = "Автообновление (часов, 0 = вручную)"
     override val fetchAndSave = "Загрузить и сохранить"
+    override val groupFavoritesTitle = "Избранное"
+    override val groupManualTitle = "Ручные узлы"
+    override val subStatusActive = "Активна"
+    override val subStatusPaused = "На паузе"
+    override val subPauseAction = "Поставить на паузу"
+    override val subResumeAction = "Возобновить"
+    override val subViewServers = "Показать серверы"
+    override val subEditTitle = "Редактировать подписку"
+    override val subWebPageLabel = "Ссылка личного кабинета (необязательно)"
+    override val subOpenPortal = "Личный кабинет"
+    override val subQrCode = "QR-код подписки"
+    override val subRefreshAfterSave = "Обновить серверы после сохранения"
+    override val subDeleteConfirmTitle = "Удалить подписку?"
+    override val subDeleteConfirmBody = "Подписка «%s» и все её серверы (%d) будут удалены."
+    override val subAutoUpdateOff = "Вручную"
+    override val subAutoUpdateEvery = "Каждые %d ч"
+    override val subMoreActions = "Управление подпиской"
+    override val subPortalMissingHint = "Провайдер не передал ссылку кабинета — можно указать её в редактировании"
+    override val subPingNodes = "Пинг серверов подписки"
     override val editProfileTitle = "Редактировать сервер"
     override val newProfileTitle = "Новый сервер"
     override val fieldName = "Название"
@@ -1058,7 +1141,7 @@ object RussianStrings : AppStrings {
     override val splitModeAll = "Все"
     override val splitModeBypass = "Исключить"
     override val splitModeOnly = "Только выбранные"
-    override val splitSearchApps = "Поиск приложений…"
+    override val splitSearchApps = "Поиск по имени, пакету или ID…"
     override val splitAddPackage = "Добавить package ID вручную"
     override val exportTitle = "Экспорт и резервное копирование"
     override val exportDesc = "Выгрузка всех конфигураций через системный проводник Android (SAF) без лишних разрешений."
@@ -1124,9 +1207,14 @@ object RussianStrings : AppStrings {
     override val msgNeedServerOrWarp = "Добавьте хотя бы один сервер или включите прямой WARP"
     override val msgVpnPermissionDenied = "Системное разрешение VPN не выдано"
     override val msgSubUpdated = "Подписка обновлена (%d серв.)"
+    override val msgSubPaused = "Подписка «%s» поставлена на паузу"
+    override val msgSubResumed = "Подписка «%s» снова активна"
+    override val msgSubSaved = "Настройки подписки сохранены"
+    override val msgAllSubsPaused = "Все подписки на паузе — возобновите одну или добавьте ручной сервер"
     override val msgCloudCleared = "Облачные данные очищены"
     override val msgValidationError = "Проверьте корректность заполненных полей"
     override val msgPingDone = "Проверка задержки завершена (%d доступно)"
+    override val msgSpeedTestDone = "Тест скорости: %d узл. • макс. %.1f Мбит/с"
     override val localModeBadge = "Локальный режим"
     override val localModeSubtitle = "Без аккаунта • данные только на устройстве"
     override val accountSignedOutTitle = "Вход не выполнен"
@@ -1309,6 +1397,24 @@ object RussianStrings : AppStrings {
     override val autoSelectSaveApply = "Сохранить и применить"
     override val autoSelectResetDefaults = "Сбросить правила"
     override val autoSelectRulesApplied = "Правила автовыбора применены"
+    override val autoSelectRealUrlTestTitle = "Реальная URLTest-проверка (HTTP 204)"
+    override val autoSelectRealUrlTestDesc = "Стратегия Hiddify: проверяет реальный проход HTTP-запроса через прокси-ядро вместо одного TCP-пинга"
+    override val autoSelectAntiFlapTitle = "Защита от нестабильных узлов (anti-flap)"
+    override val autoSelectAntiFlapDesc = "Временно штрафует узлы с недавними обрывами или таймаутами, чтобы автовыбор не прыгал на «дёрганые» серверы"
+    override val autoSelectNoiseFilterTitle = "Автоскрытие служебных строк (info/traffic)"
+    override val autoSelectNoiseFilterDesc = "Пропускать информационные строки подписок и loopback-заглушки при автовыборе и замерах"
+    override val autoSelectPingTtlLabel = "Актуальность замера пинга (TTL)"
+    override val autoSelectPingTtlOff = "Бессрочно"
+    override val autoSelectStrategySection = "Стратегия автовыбора"
+    override val autoSelectStrategyHiddifyTitle = "Hiddify (баланс)"
+    override val autoSelectStrategyHiddifyDesc = "Порог 50 мс • проверка 300с • TTL 5 мин • защита от нестабильных узлов"
+    override val autoSelectStrategySpeedTitle = "По скорости"
+    override val autoSelectStrategySpeedDesc = "Проверяет реальную скорость интернета через сервер (Мбит/с) • TTL 2 мин • проверка 120с"
+    override val autoSelectStrategyStableTitle = "Меньше переключений"
+    override val autoSelectStrategyStableDesc = "Порог 250 мс • проверка 600с • TTL 15 мин • удерживает стабильный сервер"
+    override val autoSelectStrategyLoaded = "Выбрана стратегия «%s» (нажмите «Сохранить»)"
+    override val autoSelectHiddifyPresetBtn = "Стратегия Hiddify по умолчанию"
+    override val autoSelectHiddifyPresetApplied = "Загружен пресет стратегии Hiddify (нажмите «Сохранить»)"
     override val autoSelectServiceSection = "Автовыбор под сервис"
     override val autoSelectServiceToggleTitle = "Подбирать сервер под сервис"
     override val autoSelectServiceToggleDesc = "При подключении в авторежимах проверять выбранный сервис (без геоблока) и оставлять в пуле только рабочие узлы"
@@ -1410,6 +1516,22 @@ object RussianStrings : AppStrings {
     override val settingsGuideAllTab = "Все разделы"
     override val settingsGuideFaqTab = "Частые вопросы"
     override val settingsGuideOpenSectionBtn = "Перейти в раздел"
+    override val splitAddPackageInline = "Добавить по ID пакета: %s"
+    override val interfaceTitle = "Кастомизация интерфейса"
+    override val interfaceDesc = "Ширина боковых отступов и общий масштаб элементов"
+    override val interfaceSummaryFormat = "Отступы %d dp • Масштаб %d%%"
+    override val interfaceSideMarginTitle = "Ширина боковых отступов"
+    override val interfaceSideMarginDesc = "Отступ карточек и списков от левого и правого краёв экрана"
+    override val interfaceScaleTitle = "Размер интерфейса"
+    override val interfaceScaleDesc = "Масштабирует карточки, кнопки, значки и текст во всём приложении"
+    override val interfacePresetsTitle = "Быстрые профили"
+    override val interfacePresetCompact = "Компактный"
+    override val interfacePresetStandard = "Стандартный"
+    override val interfacePresetLarge = "Крупный"
+    override val interfacePreviewTitle = "Предпросмотр компоновки"
+    override val interfacePreviewNodeTitle = "Пример карточки сервера"
+    override val interfacePreviewNodeSub = "Боковой отступ %d dp • Масштаб %d%%"
+    override val interfaceResetDefault = "Сбросить по умолчанию"
 }
 
 object EnglishStrings : AppStrings {
@@ -1618,6 +1740,8 @@ object EnglishStrings : AppStrings {
     override val ping = "Ping"
     override val pingTimeout = "Timeout"
     override val pingUntested = "—"
+    override val speedUnitMbps = "Mbps"
+    override val speedUnitKbps = "Kbps"
     override val save = "Save"
     override val cancel = "Cancel"
     override val close = "Close"
@@ -1628,6 +1752,25 @@ object EnglishStrings : AppStrings {
     override val subUrlLabel = "HTTPS Subscription URL"
     override val subIntervalLabel = "Auto-update (hours, 0 = manual)"
     override val fetchAndSave = "Fetch & Save"
+    override val groupFavoritesTitle = "Favorites"
+    override val groupManualTitle = "Manual nodes"
+    override val subStatusActive = "Active"
+    override val subStatusPaused = "Paused"
+    override val subPauseAction = "Pause subscription"
+    override val subResumeAction = "Resume"
+    override val subViewServers = "View servers"
+    override val subEditTitle = "Edit Subscription"
+    override val subWebPageLabel = "Account / portal URL (optional)"
+    override val subOpenPortal = "Account portal"
+    override val subQrCode = "Subscription QR"
+    override val subRefreshAfterSave = "Refresh servers after saving"
+    override val subDeleteConfirmTitle = "Delete subscription?"
+    override val subDeleteConfirmBody = "Subscription \"%s\" and all its %d server(s) will be deleted."
+    override val subAutoUpdateOff = "Manual"
+    override val subAutoUpdateEvery = "Every %d h"
+    override val subMoreActions = "Manage subscription"
+    override val subPortalMissingHint = "No portal link received from provider — you can set one in Edit"
+    override val subPingNodes = "Ping subscription servers"
     override val editProfileTitle = "Edit Server"
     override val newProfileTitle = "New Server"
     override val fieldName = "Name"
@@ -1741,7 +1884,7 @@ object EnglishStrings : AppStrings {
     override val splitModeAll = "All"
     override val splitModeBypass = "Bypass"
     override val splitModeOnly = "Only selected"
-    override val splitSearchApps = "Search installed apps…"
+    override val splitSearchApps = "Search by name, package, or ID…"
     override val splitAddPackage = "Add package ID manually"
     override val exportTitle = "Export & Backup"
     override val exportDesc = "Export all configurations via Android Storage Access Framework (SAF) with zero storage permissions."
@@ -1807,9 +1950,14 @@ object EnglishStrings : AppStrings {
     override val msgNeedServerOrWarp = "Add at least one server or enable direct WARP"
     override val msgVpnPermissionDenied = "Android VPN permission was denied"
     override val msgSubUpdated = "Subscription updated (%d servers)"
+    override val msgSubPaused = "Subscription \"%s\" paused"
+    override val msgSubResumed = "Subscription \"%s\" resumed"
+    override val msgSubSaved = "Subscription settings saved"
+    override val msgAllSubsPaused = "All subscriptions are paused — resume one or add a manual server"
     override val msgCloudCleared = "Cloud data cleared"
     override val msgValidationError = "Please check the required fields"
     override val msgPingDone = "Latency test complete (%d reachable)"
+    override val msgSpeedTestDone = "Speed test: %d nodes • peak %.1f Mbps"
     override val localModeBadge = "Local mode"
     override val localModeSubtitle = "No account • stored only on this device"
     override val accountSignedOutTitle = "Not signed in"
@@ -1992,6 +2140,24 @@ object EnglishStrings : AppStrings {
     override val autoSelectSaveApply = "Save & Apply"
     override val autoSelectResetDefaults = "Reset Rules"
     override val autoSelectRulesApplied = "Auto-selection rules applied"
+    override val autoSelectRealUrlTestTitle = "Real Proxy URLTest (HTTP 204)"
+    override val autoSelectRealUrlTestDesc = "Hiddify strategy: tests real end-to-end HTTP traffic through each proxy instead of raw TCP handshake alone"
+    override val autoSelectAntiFlapTitle = "Unstable node penalty (anti-flap)"
+    override val autoSelectAntiFlapDesc = "Applies a decaying score penalty to nodes with recent URLTest failures or tunnel drops"
+    override val autoSelectNoiseFilterTitle = "Auto-skip subscription info rows"
+    override val autoSelectNoiseFilterDesc = "Ignores traffic/expiry banners and localhost placeholders during auto-select and probing"
+    override val autoSelectPingTtlLabel = "Ping freshness TTL"
+    override val autoSelectPingTtlOff = "No expiry"
+    override val autoSelectStrategySection = "Auto-select strategy"
+    override val autoSelectStrategyHiddifyTitle = "Hiddify (Balanced)"
+    override val autoSelectStrategyHiddifyDesc = "50 ms tolerance • 300s interval • 5m TTL • anti-flap protection"
+    override val autoSelectStrategySpeedTitle = "Max Speed"
+    override val autoSelectStrategySpeedDesc = "Tests real internet download speed through each server (Mbps) • 2m TTL • 120s interval"
+    override val autoSelectStrategyStableTitle = "Fewer Switches"
+    override val autoSelectStrategyStableDesc = "250 ms tolerance • 600s interval • 15m TTL • keeps working node steady"
+    override val autoSelectStrategyLoaded = "Loaded «%s» strategy (tap Save & Apply)"
+    override val autoSelectHiddifyPresetBtn = "Apply Hiddify Default Strategy"
+    override val autoSelectHiddifyPresetApplied = "Loaded Hiddify strategy preset (tap Save & Apply)"
     override val autoSelectServiceSection = "Service-targeted auto-select"
     override val autoSelectServiceToggleTitle = "Auto-select for a service"
     override val autoSelectServiceToggleDesc = "In auto modes, probe the chosen service on connect (skipping geo-blocked nodes) and keep only working servers"
@@ -2093,6 +2259,22 @@ object EnglishStrings : AppStrings {
     override val settingsGuideAllTab = "All chapters"
     override val settingsGuideFaqTab = "FAQ"
     override val settingsGuideOpenSectionBtn = "Open section"
+    override val splitAddPackageInline = "Add by package ID: %s"
+    override val interfaceTitle = "Interface Customization"
+    override val interfaceDesc = "Side margin width and overall UI scale"
+    override val interfaceSummaryFormat = "Margins %d dp • Scale %d%%"
+    override val interfaceSideMarginTitle = "Side margin width"
+    override val interfaceSideMarginDesc = "Horizontal gutter between cards, lists, and screen edges"
+    override val interfaceScaleTitle = "Interface size"
+    override val interfaceScaleDesc = "Scales cards, buttons, icons, and typography across the app"
+    override val interfacePresetsTitle = "Quick presets"
+    override val interfacePresetCompact = "Compact"
+    override val interfacePresetStandard = "Standard"
+    override val interfacePresetLarge = "Large"
+    override val interfacePreviewTitle = "Layout preview"
+    override val interfacePreviewNodeTitle = "Sample server card"
+    override val interfacePreviewNodeSub = "Side margin %d dp • UI scale %d%%"
+    override val interfaceResetDefault = "Reset to defaults"
 }
 
 fun stringsFor(language: AppLanguage): AppStrings =

@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.i18n.LocalStrings
+import com.example.ui.theme.LocalHorizontalMargin
 
 @Composable
 internal fun SettingsGuideSubScreen(
@@ -113,11 +114,12 @@ internal fun SettingsGuideSubScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.TopCenter
         ) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Hero header card
@@ -199,7 +201,7 @@ internal fun SettingsGuideSubScreen(
                                 }
                             },
                             singleLine = true,
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(28.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("guide_search_input")
@@ -214,6 +216,7 @@ internal fun SettingsGuideSubScreen(
                             FilterChip(
                                 selected = !faqOnly,
                                 onClick = { faqOnly = false },
+                                shape = RoundedCornerShape(12.dp),
                                 label = {
                                     Text(
                                         text = "${strings.settingsGuideAllTab} (${allChapters.size})",
@@ -226,6 +229,7 @@ internal fun SettingsGuideSubScreen(
                             FilterChip(
                                 selected = faqOnly,
                                 onClick = { faqOnly = true },
+                                shape = RoundedCornerShape(12.dp),
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Outlined.HelpOutline,
@@ -249,7 +253,7 @@ internal fun SettingsGuideSubScreen(
                 if (visibleChapters.isEmpty()) {
                     item {
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(24.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -312,7 +316,7 @@ private fun GuideChapterCard(
     val isFaq = chapter.isFaq
 
     Card(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isFaq) {
                 MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f)

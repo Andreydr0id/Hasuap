@@ -12,6 +12,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.example.MainActivity
 import com.example.R
+import com.example.core.HiddifyNodeHealthTracker
 import com.example.core.LatencyProber
 import com.example.core.LiveLogBuffer
 import com.example.core.ServiceServerMatcher
@@ -25,6 +26,7 @@ import com.example.data.LocalVaultRepository
 import com.example.data.PreferencesRepository
 import com.example.data.TunnelMode
 import com.example.i18n.stringsFor
+import com.example.model.AutoSelectStrategy
 import com.example.model.ConnectionState
 import com.example.model.Ipv6Mode
 import com.example.model.ProtocolType
@@ -207,16 +209,27 @@ class HasuapQuickSettingsTileService : TileService() {
                 if (abort) return
             }
 
-            if (!hasWarpDirect &&
-                cfg.autoSelectConfig.autoProbeOnConnect &&
-                nodeList.size > 1 &&
-                cfg.selectionModeEnum != SelectionMode.MANUAL &&
-                nodeList.none { it.lastPingMs > 0 }
-            ) {
-                val measured = LatencyProber.measureAll(nodeList)
-                if (measured.isNotEmpty()) {
-                    repo.updateProfilePingsBatch(measured)
-                    nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+            if (!hasWarpDirect && HiddifyNodeHealthTracker.needsFreshProbe(nodeList, cfg)) {
+                if (cfg.autoSelectConfig.strategyEnum == AutoSelectStrategy.MAX_SPEED &&
+                    cfg.autoSelectConfig.realProxyUrlTest
+                ) {
+                    val measuredSpeeds = LatencyProber.measureAllSpeeds(appCtx, nodeList, cfg)
+                    if (measuredSpeeds.isNotEmpty()) {
+                        repo.updateProfileSpeedsBatch(measuredSpeeds)
+                        nodeList = nodeList.map { p ->
+                            val res = measuredSpeeds[p.id] ?: return@map p
+                            p.copy(
+                                lastPingMs = if (res.pingMs != LatencyProber.PING_UNTESTED) res.pingMs else p.lastPingMs,
+                                lastSpeedKbps = if (res.speedKbps != LatencyProber.SPEED_UNTESTED) res.speedKbps else p.lastSpeedKbps
+                            )
+                        }
+                    }
+                } else {
+                    val measured = LatencyProber.measureAllHiddify(appCtx, nodeList, cfg)
+                    if (measured.isNotEmpty()) {
+                        repo.updateProfilePingsBatch(measured)
+                        nodeList = nodeList.map { p -> p.copy(lastPingMs = measured[p.id] ?: p.lastPingMs) }
+                    }
                 }
             }
 
@@ -305,7 +318,9 @@ class HasuapQuickSettingsTileService : TileService() {
                 xrayConfigJson = xrayBridge?.configJson.orEmpty(),
                 xrayReadyPort = xrayBridge?.ports?.firstOrNull() ?: 0,
                 xrayNodeCount = xrayBridge?.nodeCount ?: 0,
-                stealth = stealth
+                stealth = stealth,
+                probeEndpoint = cfg.urlTestEndpoint,
+                profileIdByTag = compiled.profileIdByTag
             )
             startedService = true
         } catch (ce: CancellationException) {

@@ -1,10 +1,11 @@
 package com.example.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +17,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Code
@@ -43,7 +46,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RssFeed
@@ -53,7 +58,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -68,28 +72,30 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -97,22 +103,23 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.NodeSortMode
+import com.example.core.ProxiesGrouping
 import com.example.core.SingBoxConfigCompiler
 import com.example.core.UriParser
 import com.example.i18n.LocalStrings
 import com.example.model.Subscription
 import com.example.model.TlsTricksConfig
+import com.example.ui.theme.LocalHorizontalMargin
+import com.example.ui.theme.LocalSemanticColors
 import com.example.model.UiState
 import com.example.model.VpnProfile
 import com.example.model.WarpConfig
 import com.example.model.WarpMode
 import com.example.ui.theme.MonoTextStyle
-
-private enum class NodeSort { PING, NAME, RECENT }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,6 +148,16 @@ fun ProxiesScreen(
     onAddSubscription: (name: String, url: String, intervalHours: Int) -> Unit,
     onRefreshSubscription: (Subscription) -> Unit,
     onRefreshAllSubscriptions: () -> Unit,
+    onToggleSubscriptionEnabled: (Subscription) -> Unit = {},
+    onUpdateSubscription: (
+        sub: Subscription,
+        name: String,
+        url: String,
+        intervalHours: Int,
+        webPageUrl: String,
+        refreshAfterSave: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onPingSubscription: (Subscription) -> Unit = {},
     onDeleteSubscription: (Subscription) -> Unit,
     onPickQrImage: () -> Unit,
     onImportFile: () -> Unit,
@@ -153,7 +170,7 @@ fun ProxiesScreen(
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Nodes, 1 = Subscriptions
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf("all") }
-    var sortBy by remember { mutableStateOf(NodeSort.PING) }
+    var sortBy by remember { mutableStateOf(NodeSortMode.PING) }
     var showSortMenu by remember { mutableStateOf(false) }
 
     var showImportSheet by remember { mutableStateOf(false) }
@@ -164,8 +181,25 @@ fun ProxiesScreen(
     var qrShareProfile by remember { mutableStateOf<VpnProfile?>(null) }
     var jsonPreviewProfile by remember { mutableStateOf<VpnProfile?>(null) }
 
+    // Subscription interaction state (keyed by ID so updates reflect live)
+    var managingSubId by remember { mutableStateOf<String?>(null) }
+    var editingSubId by remember { mutableStateOf<String?>(null) }
+    var qrShareSubId by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteSubId by remember { mutableStateOf<String?>(null) }
+    var pendingScrollToSubId by remember { mutableStateOf<String?>(null) }
+
+    val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
+    val nodesListState = rememberLazyListState()
+
     val profiles = (profilesState as? UiState.Success)?.data ?: emptyList()
     val subscriptions = (subscriptionsState as? UiState.Success)?.data ?: emptyList()
+
+    val nodeCountBySubId = remember(profiles) {
+        profiles.asSequence()
+            .mapNotNull { it.subscriptionId?.takeIf(String::isNotBlank) }
+            .groupingBy { it }
+            .eachCount()
+    }
 
     val filterChips = remember(profiles, strings.filterAll, strings.filterFavorites) {
         val presentProtocols = profiles.map { it.protocol.trim().lowercase() }.toSet()
@@ -200,57 +234,76 @@ fun ProxiesScreen(
         }
     }
 
-    val filteredProfiles = remember(profiles, searchQuery, activeFilter, sortBy) {
-        val q = searchQuery.trim().lowercase()
-        profiles
-            .filter { p ->
-                val matchesFilter = when (activeFilter) {
-                    "all" -> true
-                    "fav" -> p.favorite
-                    "reality" -> p.security.equals("reality", ignoreCase = true)
-                    else -> p.protocol.equals(activeFilter, ignoreCase = true)
-                }
-                val matchesQuery = q.isEmpty() ||
-                    p.name.lowercase().contains(q) ||
-                    p.address.lowercase().contains(q) ||
-                    p.sni.lowercase().contains(q) ||
-                    p.protocol.lowercase().contains(q)
-                matchesFilter && matchesQuery
-            }
-            .sortedWith(
-                when (sortBy) {
-                    NodeSort.PING -> compareBy<VpnProfile>(
-                        {
-                            when {
-                                it.favorite -> 0
-                                it.lowPriority -> 2
-                                else -> 1
-                            }
-                        },
-                        {
-                            when {
-                                it.lastPingMs in 1..60000 -> it.lastPingMs
-                                it.lastPingMs == -1 -> 90000
-                                else -> 99999
-                            }
-                        }
-                    ).thenBy { it.name.lowercase() }
-                    NodeSort.NAME -> compareBy { it.name.lowercase() }
-                    NodeSort.RECENT -> compareByDescending { it.createdAt?.seconds ?: 0L }
-                }
-            )
+    val groupedNodes = remember(profiles, subscriptions, activeFilter, searchQuery, sortBy) {
+        ProxiesGrouping.groupProfilesForDisplay(
+            profiles = profiles,
+            subscriptions = subscriptions,
+            activeFilter = activeFilter,
+            query = searchQuery,
+            sortMode = sortBy
+        )
     }
 
+    val isSearchingOrFilteredFav = searchQuery.isNotBlank() || activeFilter == "fav"
+
+    fun isGroupExpanded(groupId: String, defaultExpanded: Boolean): Boolean {
+        return if (isSearchingOrFilteredFav) true
+        else expandedGroups[groupId] ?: defaultExpanded
+    }
+
+    fun toggleGroup(groupId: String, currentlyExpanded: Boolean) {
+        expandedGroups[groupId] = !currentlyExpanded
+    }
+
+    LaunchedEffect(pendingScrollToSubId, activeTab, groupedNodes) {
+        val targetSubId = pendingScrollToSubId ?: return@LaunchedEffect
+        if (activeTab != 0) return@LaunchedEffect
+        var index = 0
+        val q = searchQuery.trim().lowercase()
+        val showWarp = (activeFilter == "all" || activeFilter == "warp") &&
+            (q.isEmpty() || "warp".contains(q) || "cloudflare".contains(q) ||
+                strings.warpPureTitle.lowercase().contains(q) ||
+                warpConfig.endpoint.lowercase().contains(q))
+        if (showWarp) index++
+        if (groupedNodes.favorites.isNotEmpty()) {
+            index++
+            if (isGroupExpanded(ProxiesGrouping.GROUP_FAVORITES_ID, true)) {
+                index += groupedNodes.favorites.size
+            }
+        }
+        var foundIdx = -1
+        for (g in groupedNodes.subscriptionGroups) {
+            if (g.subscription.id == targetSubId) {
+                foundIdx = index
+                break
+            }
+            index++
+            val defExpanded = groupedNodes.subscriptionGroups.size == 1 ||
+                g.nodes.any { it.id == activeProfileId }
+            if (isGroupExpanded(g.subscription.id, defExpanded)) {
+                index += g.nodes.size
+            }
+        }
+        if (foundIdx >= 0) {
+            kotlinx.coroutines.yield()
+            runCatching { nodesListState.animateScrollToItem(foundIdx) }
+        }
+        pendingScrollToSubId = null
+    }
+
+    val sideMargin = LocalHorizontalMargin.current
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 860.dp)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .widthIn(max = 800.dp)
+                .padding(top = 10.dp)
         ) {
             // Top bar: title + actions
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = sideMargin),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -276,15 +329,15 @@ fun ProxiesScreen(
                             DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                 DropdownMenuItem(
                                     text = { Text(strings.sortPing) },
-                                    onClick = { sortBy = NodeSort.PING; showSortMenu = false }
+                                    onClick = { sortBy = NodeSortMode.PING; showSortMenu = false }
                                 )
                                 DropdownMenuItem(
                                     text = { Text(strings.sortName) },
-                                    onClick = { sortBy = NodeSort.NAME; showSortMenu = false }
+                                    onClick = { sortBy = NodeSortMode.NAME; showSortMenu = false }
                                 )
                                 DropdownMenuItem(
                                     text = { Text(strings.sortRecent) },
-                                    onClick = { sortBy = NodeSort.RECENT; showSortMenu = false }
+                                    onClick = { sortBy = NodeSortMode.RECENT; showSortMenu = false }
                                 )
                             }
                         }
@@ -327,7 +380,11 @@ fun ProxiesScreen(
             Spacer(Modifier.height(10.dp))
 
             // Nodes vs Subscriptions switcher
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = sideMargin)
+            ) {
                 SegmentedButton(
                     selected = activeTab == 0,
                     onClick = { activeTab = 0 },
@@ -359,38 +416,26 @@ fun ProxiesScreen(
             Spacer(Modifier.height(10.dp))
 
             if (activeTab == 0) {
-                // Search bar + filter chips
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text(strings.searchNodes) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = strings.close)
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("proxies_search_input")
+                ProxiesSearchBarPill(
+                    query = searchQuery,
+                    placeholder = strings.searchNodes,
+                    clearDescription = strings.close,
+                    onQueryChange = { searchQuery = it },
+                    modifier = Modifier.padding(horizontal = sideMargin)
                 )
 
                 Spacer(Modifier.height(8.dp))
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = sideMargin),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    filterChips.forEach { (key, label) ->
+                    items(filterChips, key = { it.first }) { (key, label) ->
                         FilterChip(
                             selected = activeFilter == key,
                             onClick = { activeFilter = key },
+                            shape = RoundedCornerShape(12.dp),
                             label = { Text(label, maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("filter_chip_$key")
                         )
@@ -406,7 +451,9 @@ fun ProxiesScreen(
                         }
                     }
                     is UiState.Error -> {
-                        ErrorBanner(profilesState.message)
+                        Box(Modifier.fillMaxSize().padding(horizontal = sideMargin)) {
+                            ErrorBanner(profilesState.message)
+                        }
                     }
                     is UiState.Success -> {
                         val isPureWarp = warpConfig.enabled && warpConfig.modeEnum == WarpMode.DIRECT
@@ -416,7 +463,7 @@ fun ProxiesScreen(
                                 strings.warpPureTitle.lowercase().contains(q) ||
                                 warpConfig.endpoint.lowercase().contains(q))
 
-                        if (filteredProfiles.isEmpty() && !showBuiltInWarp) {
+                        if (groupedNodes.isEmpty && !showBuiltInWarp) {
                             EmptyStateBox(
                                 icon = Icons.Rounded.Storage,
                                 title = strings.emptyNodesTitle,
@@ -431,9 +478,10 @@ fun ProxiesScreen(
                             )
                         } else {
                             LazyColumn(
+                                state = nodesListState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 92.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(start = sideMargin, end = sideMargin, top = 2.dp, bottom = 92.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (showBuiltInWarp) {
                                     item(key = "builtin_pure_warp") {
@@ -447,7 +495,160 @@ fun ProxiesScreen(
                                         )
                                     }
                                 }
-                                if (filteredProfiles.isEmpty() && activeFilter != "warp") {
+
+                                // 1. Favorites Group (pinned at top below WARP)
+                                if (groupedNodes.favorites.isNotEmpty()) {
+                                    val favExpanded = isGroupExpanded(ProxiesGrouping.GROUP_FAVORITES_ID, true)
+                                    val containsActive = !isPureWarp && groupedNodes.favorites.any { it.id == activeProfileId }
+                                    item(key = "group_header_favorites") {
+                                        ServerGroupHeaderCard(
+                                            title = strings.groupFavoritesTitle,
+                                            nodeCount = groupedNodes.favorites.size,
+                                            icon = Icons.Rounded.Star,
+                                            iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                            iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            expanded = favExpanded,
+                                            hasActiveNode = containsActive,
+                                            isPaused = false,
+                                            isPingingGroup = false,
+                                            onToggleExpand = { toggleGroup(ProxiesGrouping.GROUP_FAVORITES_ID, favExpanded) },
+                                            modifier = Modifier.testTag("group_header_favorites")
+                                        )
+                                    }
+                                    if (favExpanded) {
+                                        items(groupedNodes.favorites, key = { "fav_${it.id}" }) { profile ->
+                                            ProfileNodeCard(
+                                                profile = profile,
+                                                selected = !isPureWarp && profile.id == activeProfileId,
+                                                isPinging = profile.id in pingingIds,
+                                                onClick = { onSelectProfile(profile) },
+                                                onPing = { onPingSingle(profile) },
+                                                onToggleFav = { onToggleFavorite(profile) },
+                                                onToggleLowPriority = { onToggleLowPriority(profile) },
+                                                onEdit = { editingProfile = profile },
+                                                onShowQr = { qrShareProfile = profile },
+                                                onCopyUri = {
+                                                    val uri = profile.rawUri.ifBlank { UriParser.buildUri(profile) }
+                                                    clipboard.setText(AnnotatedString(uri))
+                                                    onNotify(strings.copied)
+                                                },
+                                                onViewJson = { jsonPreviewProfile = profile },
+                                                onDelete = { onDeleteProfile(profile) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // 2. Subscription Groups
+                                groupedNodes.subscriptionGroups.forEach { group ->
+                                    val sub = group.subscription
+                                    val defaultSubExpanded = groupedNodes.subscriptionGroups.size == 1 ||
+                                        group.nodes.any { it.id == activeProfileId }
+                                    val subExpanded = isGroupExpanded(sub.id, defaultSubExpanded)
+                                    val containsActive = !isPureWarp && group.nodes.any { it.id == activeProfileId }
+                                    val groupPinging = group.nodes.any { it.id in pingingIds }
+
+                                    item(key = "group_header_sub_${sub.id}") {
+                                        ServerGroupHeaderCard(
+                                            title = sub.name,
+                                            nodeCount = group.nodes.size,
+                                            icon = Icons.Rounded.RssFeed,
+                                            iconContainerColor = if (group.isPaused) {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                            } else {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            },
+                                            iconTint = if (group.isPaused) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            },
+                                            expanded = subExpanded,
+                                            hasActiveNode = containsActive,
+                                            isPaused = group.isPaused,
+                                            isPingingGroup = groupPinging,
+                                            onToggleExpand = { toggleGroup(sub.id, subExpanded) },
+                                            onPingGroup = { onPingSubscription(sub) },
+                                            onResumeGroup = if (group.isPaused) {
+                                                { onToggleSubscriptionEnabled(sub) }
+                                            } else null,
+                                            pingTestTag = "group_ping_sub_${sub.id}",
+                                            resumeTestTag = "group_resume_sub_${sub.id}",
+                                            modifier = Modifier.testTag("group_header_sub_${sub.id}")
+                                        )
+                                    }
+                                    if (subExpanded) {
+                                        items(group.nodes, key = { "sub_${sub.id}_${it.id}" }) { profile ->
+                                            ProfileNodeCard(
+                                                profile = profile,
+                                                selected = !isPureWarp && profile.id == activeProfileId,
+                                                isPinging = profile.id in pingingIds,
+                                                muted = group.isPaused,
+                                                onClick = { onSelectProfile(profile) },
+                                                onPing = { onPingSingle(profile) },
+                                                onToggleFav = { onToggleFavorite(profile) },
+                                                onToggleLowPriority = { onToggleLowPriority(profile) },
+                                                onEdit = { editingProfile = profile },
+                                                onShowQr = { qrShareProfile = profile },
+                                                onCopyUri = {
+                                                    val uri = profile.rawUri.ifBlank { UriParser.buildUri(profile) }
+                                                    clipboard.setText(AnnotatedString(uri))
+                                                    onNotify(strings.copied)
+                                                },
+                                                onViewJson = { jsonPreviewProfile = profile },
+                                                onDelete = { onDeleteProfile(profile) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // 3. Manual / Standalone Nodes Group
+                                if (groupedNodes.manualNodes.isNotEmpty()) {
+                                    val defaultManualExpanded = groupedNodes.subscriptionGroups.isEmpty() ||
+                                        groupedNodes.manualNodes.any { it.id == activeProfileId }
+                                    val manualExpanded = isGroupExpanded(ProxiesGrouping.GROUP_MANUAL_ID, defaultManualExpanded)
+                                    val containsActive = !isPureWarp && groupedNodes.manualNodes.any { it.id == activeProfileId }
+
+                                    item(key = "group_header_manual") {
+                                        ServerGroupHeaderCard(
+                                            title = strings.groupManualTitle,
+                                            nodeCount = groupedNodes.manualNodes.size,
+                                            icon = Icons.Rounded.Storage,
+                                            iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            expanded = manualExpanded,
+                                            hasActiveNode = containsActive,
+                                            isPaused = false,
+                                            isPingingGroup = false,
+                                            onToggleExpand = { toggleGroup(ProxiesGrouping.GROUP_MANUAL_ID, manualExpanded) },
+                                            modifier = Modifier.testTag("group_header_manual")
+                                        )
+                                    }
+                                    if (manualExpanded) {
+                                        items(groupedNodes.manualNodes, key = { "manual_${it.id}" }) { profile ->
+                                            ProfileNodeCard(
+                                                profile = profile,
+                                                selected = !isPureWarp && profile.id == activeProfileId,
+                                                isPinging = profile.id in pingingIds,
+                                                onClick = { onSelectProfile(profile) },
+                                                onPing = { onPingSingle(profile) },
+                                                onToggleFav = { onToggleFavorite(profile) },
+                                                onToggleLowPriority = { onToggleLowPriority(profile) },
+                                                onEdit = { editingProfile = profile },
+                                                onShowQr = { qrShareProfile = profile },
+                                                onCopyUri = {
+                                                    val uri = profile.rawUri.ifBlank { UriParser.buildUri(profile) }
+                                                    clipboard.setText(AnnotatedString(uri))
+                                                    onNotify(strings.copied)
+                                                },
+                                                onViewJson = { jsonPreviewProfile = profile },
+                                                onDelete = { onDeleteProfile(profile) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (groupedNodes.isEmpty && activeFilter != "warp") {
                                     item(key = "empty_nodes_hint") {
                                         EmptyStateBox(
                                             icon = Icons.Rounded.Storage,
@@ -465,27 +666,6 @@ fun ProxiesScreen(
                                                 .padding(top = 12.dp)
                                         )
                                     }
-                                } else {
-                                    items(filteredProfiles, key = { it.id }) { profile ->
-                                        ProfileNodeCard(
-                                            profile = profile,
-                                            selected = !isPureWarp && profile.id == activeProfileId,
-                                            isPinging = profile.id in pingingIds,
-                                            onClick = { onSelectProfile(profile) },
-                                            onPing = { onPingSingle(profile) },
-                                            onToggleFav = { onToggleFavorite(profile) },
-                                            onToggleLowPriority = { onToggleLowPriority(profile) },
-                                            onEdit = { editingProfile = profile },
-                                            onShowQr = { qrShareProfile = profile },
-                                            onCopyUri = {
-                                                val uri = profile.rawUri.ifBlank { UriParser.buildUri(profile) }
-                                                clipboard.setText(AnnotatedString(uri))
-                                                onNotify(strings.copied)
-                                            },
-                                            onViewJson = { jsonPreviewProfile = profile },
-                                            onDelete = { onDeleteProfile(profile) }
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -498,7 +678,11 @@ fun ProxiesScreen(
                             CircularProgressIndicator()
                         }
                     }
-                    is UiState.Error -> ErrorBanner(subscriptionsState.message)
+                    is UiState.Error -> {
+                        Box(Modifier.fillMaxSize().padding(horizontal = sideMargin)) {
+                            ErrorBanner(subscriptionsState.message)
+                        }
+                    }
                     is UiState.Success -> {
                         if (subscriptions.isEmpty()) {
                             EmptyStateBox(
@@ -511,19 +695,17 @@ fun ProxiesScreen(
                         } else {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 92.dp),
+                                contentPadding = PaddingValues(start = sideMargin, end = sideMargin, top = 2.dp, bottom = 92.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(subscriptions, key = { it.id }) { sub ->
                                     SubscriptionCard(
                                         sub = sub,
+                                        actualNodeCount = nodeCountBySubId[sub.id] ?: sub.nodeCount,
                                         isRefreshing = isRefreshingSubs,
-                                        onRefresh = { onRefreshSubscription(sub) },
-                                        onCopyUrl = {
-                                            clipboard.setText(AnnotatedString(sub.url))
-                                            onNotify(strings.copied)
-                                        },
-                                        onDelete = { onDeleteSubscription(sub) }
+                                        onManage = { managingSubId = sub.id },
+                                        onToggleEnabled = { onToggleSubscriptionEnabled(sub) },
+                                        onRefresh = { onRefreshSubscription(sub) }
                                     )
                                 }
                             }
@@ -533,7 +715,7 @@ fun ProxiesScreen(
             }
         }
 
-        // FAB
+        // FAB aligned on customizable edge rail
         ExtendedFloatingActionButton(
             onClick = {
                 if (activeTab == 1) showAddSubDialog = true else showImportSheet = true
@@ -542,7 +724,7 @@ fun ProxiesScreen(
             text = { Text(strings.addServer) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(20.dp)
+                .padding(horizontal = sideMargin, vertical = 16.dp)
                 .testTag("add_server_fab")
         )
     }
@@ -560,31 +742,67 @@ fun ProxiesScreen(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                 )
-                ImportOptionRow(Icons.Outlined.ContentPaste, strings.importClipboard, strings.importClipboardDesc) {
+                SheetActionRow(Icons.Outlined.ContentPaste, strings.importClipboard, strings.importClipboardDesc, {
                     showImportSheet = false
                     onImportRawText(clipboard.getText()?.text.orEmpty())
-                }
-                ImportOptionRow(Icons.Outlined.Link, strings.importSubscription, strings.importSubscriptionDesc) {
+                })
+                SheetActionRow(Icons.Outlined.Link, strings.importSubscription, strings.importSubscriptionDesc, {
                     showImportSheet = false
                     showAddSubDialog = true
-                }
-                ImportOptionRow(Icons.Outlined.QrCodeScanner, strings.importQrCamera, strings.importQrCameraDesc) {
+                })
+                SheetActionRow(Icons.Outlined.QrCodeScanner, strings.importQrCamera, strings.importQrCameraDesc, {
                     showImportSheet = false
                     showQrScanner = true
-                }
-                ImportOptionRow(Icons.Outlined.PhotoLibrary, strings.importQrGallery, strings.importQrGalleryDesc) {
+                })
+                SheetActionRow(Icons.Outlined.PhotoLibrary, strings.importQrGallery, strings.importQrGalleryDesc, {
                     showImportSheet = false
                     onPickQrImage()
-                }
-                ImportOptionRow(Icons.Outlined.Edit, strings.importManual, strings.importManualDesc) {
+                })
+                SheetActionRow(Icons.Outlined.Edit, strings.importManual, strings.importManualDesc, {
                     showImportSheet = false
                     showCreateProfile = true
-                }
-                ImportOptionRow(Icons.Outlined.FolderOpen, strings.importFile, strings.importFileDesc) {
+                })
+                SheetActionRow(Icons.Outlined.FolderOpen, strings.importFile, strings.importFileDesc, {
                     showImportSheet = false
                     onImportFile()
-                }
+                })
             }
+        }
+    }
+
+    // Extended Subscription Management BottomSheet
+    managingSubId?.let { id ->
+        val sub = subscriptions.firstOrNull { it.id == id }
+        if (sub == null) {
+            managingSubId = null
+        } else {
+            val actualCount = nodeCountBySubId[sub.id] ?: sub.nodeCount
+            val isPingingGroup = profiles.any { it.subscriptionId == sub.id && it.id in pingingIds }
+            SubscriptionManageSheet(
+                sub = sub,
+                actualNodeCount = actualCount,
+                isRefreshing = isRefreshingSubs,
+                isPingingGroup = isPingingGroup,
+                onDismiss = { managingSubId = null },
+                onToggleEnabled = { onToggleSubscriptionEnabled(sub) },
+                onViewServers = {
+                    activeFilter = "all"
+                    searchQuery = ""
+                    expandedGroups[sub.id] = true
+                    pendingScrollToSubId = sub.id
+                    activeTab = 0
+                },
+                onRefresh = { onRefreshSubscription(sub) },
+                onPingNodes = { onPingSubscription(sub) },
+                onEdit = { editingSubId = sub.id },
+                onShowQr = { qrShareSubId = sub.id },
+                onCopyUrl = {
+                    clipboard.setText(AnnotatedString(sub.url))
+                    onNotify(strings.copied)
+                },
+                onRequestDelete = { confirmDeleteSubId = sub.id },
+                onNotify = onNotify
+            )
         }
     }
 
@@ -596,6 +814,53 @@ fun ProxiesScreen(
             },
             onDismiss = { showAddSubDialog = false }
         )
+    }
+
+    editingSubId?.let { id ->
+        val sub = subscriptions.firstOrNull { it.id == id }
+        if (sub == null) {
+            editingSubId = null
+        } else {
+            EditSubscriptionDialog(
+                sub = sub,
+                onConfirm = { name, url, hours, webPageUrl, refreshAfterSave ->
+                    editingSubId = null
+                    onUpdateSubscription(sub, name, url, hours, webPageUrl, refreshAfterSave)
+                },
+                onDismiss = { editingSubId = null }
+            )
+        }
+    }
+
+    qrShareSubId?.let { id ->
+        val sub = subscriptions.firstOrNull { it.id == id }
+        if (sub == null) {
+            qrShareSubId = null
+        } else {
+            QrShareDialog(
+                title = sub.name,
+                uriContent = sub.url,
+                onCopied = { onNotify(strings.copied) },
+                onDismiss = { qrShareSubId = null }
+            )
+        }
+    }
+
+    confirmDeleteSubId?.let { id ->
+        val sub = subscriptions.firstOrNull { it.id == id }
+        if (sub == null) {
+            confirmDeleteSubId = null
+        } else {
+            DeleteSubscriptionConfirmDialog(
+                sub = sub,
+                actualNodeCount = nodeCountBySubId[sub.id] ?: sub.nodeCount,
+                onConfirm = {
+                    confirmDeleteSubId = null
+                    onDeleteSubscription(sub)
+                },
+                onDismiss = { confirmDeleteSubId = null }
+            )
+        }
     }
 
     if (showCreateProfile || editingProfile != null) {
@@ -647,31 +912,247 @@ fun ProxiesScreen(
 }
 
 @Composable
-private fun ImportOptionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
+private fun ProxiesSearchBarPill(
+    query: String,
+    placeholder: String,
+    clearDescription: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Surface(onClick = onClick, color = MaterialTheme.colorScheme.surface) {
-        ListItem(
-            leadingContent = {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-            },
-            headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
-            supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) }
-        )
+                BasicTextField(
+                    value = query,
+                    onValueChange = { onQueryChange(it.take(80)) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("proxies_search_input")
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("proxies_search_clear_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = clearDescription,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ServerGroupHeaderCard(
+    title: String,
+    nodeCount: Int,
+    icon: ImageVector,
+    iconContainerColor: Color,
+    iconTint: Color,
+    expanded: Boolean,
+    hasActiveNode: Boolean,
+    isPaused: Boolean,
+    isPingingGroup: Boolean,
+    onToggleExpand: () -> Unit,
+    onPingGroup: (() -> Unit)? = null,
+    onResumeGroup: (() -> Unit)? = null,
+    pingTestTag: String? = null,
+    resumeTestTag: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalStrings.current
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(200),
+        label = "group_chevron"
+    )
+
+    Surface(
+        onClick = onToggleExpand,
+        shape = RoundedCornerShape(20.dp),
+        color = if (isPaused) {
+            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+        },
+        border = if (hasActiveNode && !expanded) {
+            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+        } else null,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(iconContainerColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (hasActiveNode) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isPaused) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = nodeCount.toString(),
+                            style = MonoTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (isPaused) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ProtocolPill(
+                            text = strings.subStatusPaused,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (isPaused && onResumeGroup != null) {
+                IconButton(
+                    onClick = onResumeGroup,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .then(if (resumeTestTag != null) Modifier.testTag(resumeTestTag) else Modifier)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = strings.subResumeAction,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            if (onPingGroup != null) {
+                IconButton(
+                    onClick = onPingGroup,
+                    enabled = !isPingingGroup && nodeCount > 0,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .then(if (pingTestTag != null) Modifier.testTag(pingTestTag) else Modifier)
+                ) {
+                    if (isPingingGroup) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = strings.subPingNodes,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.rotate(chevronRotation)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BuiltInWarpNodeCard(
     warpConfig: WarpConfig,
@@ -686,7 +1167,7 @@ private fun BuiltInWarpNodeCard(
 
     Card(
         onClick = onSelect,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         border = if (selected) BorderStroke(1.8.dp, MaterialTheme.colorScheme.tertiary) else null,
         colors = CardDefaults.cardColors(
             containerColor = if (selected)
@@ -700,7 +1181,7 @@ private fun BuiltInWarpNodeCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -755,11 +1236,10 @@ private fun BuiltInWarpNodeCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(5.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         ProtocolPill(
                             text = "WARP",
@@ -788,7 +1268,7 @@ private fun BuiltInWarpNodeCard(
                             else MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(5.dp))
                     Text(
                         text = warpConfig.endpoint,
                         style = MonoTextStyle,
@@ -800,7 +1280,9 @@ private fun BuiltInWarpNodeCard(
 
                 IconButton(
                     onClick = onConfigure,
-                    modifier = Modifier.testTag("builtin_warp_configure")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("builtin_warp_configure")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
@@ -843,12 +1325,13 @@ private fun BuiltInWarpNodeCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileNodeCard(
     profile: VpnProfile,
     selected: Boolean,
     isPinging: Boolean,
+    muted: Boolean = false,
     onClick: () -> Unit,
     onPing: () -> Unit,
     onToggleFav: () -> Unit,
@@ -864,7 +1347,7 @@ private fun ProfileNodeCard(
     var menuExpanded by remember { mutableStateOf(false) }
 
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         border = if (selected) BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary) else null,
         colors = CardDefaults.cardColors(
             containerColor = if (selected)
@@ -873,7 +1356,8 @@ private fun ProfileNodeCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .alpha(if (muted && !selected) 0.78f else 1f)
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -886,7 +1370,7 @@ private fun ProfileNodeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -912,9 +1396,9 @@ private fun ProfileNodeCard(
                     ServerPriorityIndicators(profile)
                 }
                 Spacer(Modifier.height(5.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     ProtocolPill(profile.protocol)
                     if (profile.security != "none") {
@@ -954,10 +1438,15 @@ private fun ProfileNodeCard(
             PingBadge(
                 pingMs = profile.lastPingMs,
                 isTesting = isPinging,
+                speedKbps = profile.lastSpeedKbps,
+                onClick = onPing,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
 
-            IconButton(onClick = onToggleFav) {
+            IconButton(
+                onClick = onToggleFav,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Icon(
                     imageVector = if (profile.favorite) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                     contentDescription = strings.filterFavorites,
@@ -967,8 +1456,11 @@ private fun ProfileNodeCard(
             }
 
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = null)
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = strings.subMoreActions)
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     ServerPriorityMenuItems(
@@ -1004,7 +1496,9 @@ private fun ProfileNodeCard(
                         onClick = { menuExpanded = false; onViewJson() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        },
                         text = { Text(strings.delete, color = MaterialTheme.colorScheme.error) },
                         onClick = { menuExpanded = false; onDelete() }
                     )
@@ -1014,156 +1508,7 @@ private fun ProfileNodeCard(
     }
 }
 
-@Composable
-private fun SubscriptionCard(
-    sub: Subscription,
-    isRefreshing: Boolean,
-    onRefresh: () -> Unit,
-    onCopyUrl: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val strings = LocalStrings.current
-    val used = (sub.uploadBytes + sub.downloadBytes).coerceAtLeast(0L)
-    val ratio = if (sub.totalBytes > 0L) (used.toFloat() / sub.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(sub.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        text = "${sub.nodeCount} ${strings.nodesCount} • ${if (sub.lastUpdatedEpochSec > 0) formatEpochDate(sub.lastUpdatedEpochSec) else strings.neverUpdated}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Row {
-                    IconButton(onClick = onRefresh, enabled = !isRefreshing) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = strings.refresh)
-                    }
-                    IconButton(onClick = onCopyUrl) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = strings.copy)
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Outlined.Delete, contentDescription = strings.delete, tint = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-
-            if (sub.totalBytes > 0L) {
-                LinearProgressIndicator(
-                    progress = { ratio },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(CircleShape)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "${strings.trafficUsed}: ${formatBytes(used)} / ${formatBytes(sub.totalBytes)}",
-                        style = MonoTextStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = if (sub.expireEpochSec > 0) "${strings.expiresOn}: ${formatEpochDate(sub.expireEpochSec)}"
-                        else strings.unlimited,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                Text(
-                    text = sub.url,
-                    style = MonoTextStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddSubscriptionDialog(
-    onConfirm: (name: String, url: String, intervalHours: Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val strings = LocalStrings.current
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var interval by remember { mutableStateOf("12") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(strings.addSubTitle) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(strings.subNameLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text(strings.subUrlLabel) },
-                    placeholder = { Text("https://…") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sub_url_input")
-                )
-                OutlinedTextField(
-                    value = interval,
-                    onValueChange = { interval = it.filter(Char::isDigit).take(3) },
-                    label = { Text(strings.subIntervalLabel) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.cancel, maxLines = 1, softWrap = false)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = url.trim().length >= 8,
-                onClick = { onConfirm(name, url, interval.toIntOrNull() ?: 12) },
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                modifier = Modifier.testTag("sub_save_button")
-            ) {
-                Text(
-                    text = strings.fetchAndSave,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    )
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyStateBox(
     icon: ImageVector,
@@ -1183,7 +1528,7 @@ private fun EmptyStateBox(
         Box(
             modifier = Modifier
                 .size(68.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.secondaryContainer),
             contentAlignment = Alignment.Center
         ) {
@@ -1204,7 +1549,6 @@ private fun EmptyStateBox(
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(20.dp))
-        @OptIn(ExperimentalLayoutApi::class)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp)

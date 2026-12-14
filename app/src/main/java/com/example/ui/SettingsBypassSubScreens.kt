@@ -71,6 +71,7 @@ import com.example.model.IncyPreset
 import com.example.model.TunnelSettings
 import com.example.model.WarpEndpointResult
 import com.example.model.WarpMode
+import com.example.ui.theme.LocalHorizontalMargin
 import com.example.ui.theme.MonoTextStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,11 +135,12 @@ internal fun PresetsSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
@@ -152,7 +154,7 @@ internal fun PresetsSubScreen(
                     val active = settings.presetEnum == preset
                     Card(
                         onClick = { onApplyPreset(preset) },
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(24.dp),
                         border = if (active) BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary) else null,
                         colors = CardDefaults.cardColors(
                             containerColor = if (active) {
@@ -246,11 +248,12 @@ internal fun TlsTricksSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // TLS Fragment
@@ -591,11 +594,12 @@ internal fun WarpSubScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {

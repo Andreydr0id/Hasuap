@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import com.example.model.AutoSelectConfig
+import com.example.model.AutoSelectStrategy
+import com.example.model.ProxySpeedResult
 import com.example.model.SecurityMode
 import com.example.model.SelectionMode
 import com.example.model.TunnelSettings
@@ -33,6 +35,8 @@ import kotlin.coroutines.resume
 object LatencyProber {
     const val PING_UNTESTED = -1
     const val PING_TIMEOUT = -2
+    const val SPEED_UNTESTED = -1
+    const val SPEED_TIMEOUT = -2
     private const val TIMEOUT_MS = 3500
     private const val DNS_TIMEOUT_MS = 2000L
     private const val HARD_PROBE_TIMEOUT_MS = 5500L
@@ -65,12 +69,18 @@ object LatencyProber {
     suspend fun measureProfile(profile: VpnProfile): Int {
         val host = profile.address.trim()
         val port = profile.port.coerceIn(1, 65535)
-        if (host.isBlank()) return PING_TIMEOUT
+        if (host.isBlank()) {
+            HiddifyNodeHealthTracker.recordFailure(profile.id, isDrop = false)
+            return PING_TIMEOUT
+        }
 
         val physicalNet = findPhysicalNetwork()
-        val address = resolveDirectWithTimeout(host, physicalNet) ?: return PING_TIMEOUT
+        val address = resolveDirectWithTimeout(host, physicalNet) ?: run {
+            HiddifyNodeHealthTracker.recordFailure(profile.id, isDrop = false)
+            return PING_TIMEOUT
+        }
 
-        return withTimeoutOrNull(HARD_PROBE_TIMEOUT_MS) {
+        val measured = withTimeoutOrNull(HARD_PROBE_TIMEOUT_MS) {
             runSocketProbe { socketRef, sslRef ->
                 try {
                     val socket = Socket(Proxy.NO_PROXY)
@@ -108,6 +118,13 @@ object LatencyProber {
                 }
             }
         } ?: PING_TIMEOUT
+
+        if (measured > 0) {
+            HiddifyNodeHealthTracker.recordSuccess(profile.id, viaProxyUrlTest = false)
+        } else {
+            HiddifyNodeHealthTracker.recordFailure(profile.id, isDrop = false)
+        }
+        return measured
     }
 
     /**
@@ -255,6 +272,104 @@ object LatencyProber {
         }
     }
 
+    /**
+     * Hiddify-style probe: uses real end-to-end HTTP `generate_204` proxy URLTest when
+     * `settings.autoSelectConfig.realProxyUrlTest` is true and Android [Context] is available,
+     * falling back cleanly to direct TCP/TLS probing when disabled or offline/unavailable.
+     */
+    suspend fun measureAllHiddify(
+        context: Context?,
+        profiles: List<VpnProfile>,
+        settings: TunnelSettings,
+        onNodeMeasured: (profileId: String, pingMs: Int) -> Unit = { _, _ -> }
+    ): Map<String, Int> {
+        if (profiles.isEmpty()) return emptyMap()
+        if (context != null && settings.autoSelectConfig.realProxyUrlTest) {
+            val proxyResults = runCatching {
+                ServiceServerMatcher.probeUrlTest(
+                    context = context,
+                    profiles = profiles,
+                    settings = settings,
+                    onNodeMeasured = onNodeMeasured
+                )
+            }.getOrNull()
+            if (!proxyResults.isNullOrEmpty()) {
+                return proxyResults
+            }
+        }
+        return measureAll(profiles = profiles, onNodeMeasured = onNodeMeasured)
+    }
+
+    suspend fun measureSingleHiddify(
+        context: Context?,
+        profile: VpnProfile,
+        settings: TunnelSettings
+    ): Int {
+        if (context != null && settings.autoSelectConfig.realProxyUrlTest) {
+            val res = runCatching {
+                ServiceServerMatcher.probeUrlTest(
+                    context = context,
+                    profiles = listOf(profile),
+                    settings = settings
+                )[profile.id]
+            }.getOrNull()
+            if (res != null) return res
+        }
+        return measureProfile(profile)
+    }
+
+    /**
+     * Real internet download speed probe through each proxy server (returns both HTTP TTFB `pingMs`
+     * and measured throughput `speedKbps`). Falls back to [measureAllHiddify] latency probing when
+     * Android [Context] or proxy URLTest is unavailable.
+     */
+    suspend fun measureAllSpeeds(
+        context: Context?,
+        profiles: List<VpnProfile>,
+        settings: TunnelSettings,
+        onNodeMeasured: (profileId: String, result: ProxySpeedResult) -> Unit = { _, _ -> }
+    ): Map<String, ProxySpeedResult> {
+        if (profiles.isEmpty()) return emptyMap()
+        if (context != null && settings.autoSelectConfig.realProxyUrlTest) {
+            val speedResults = runCatching {
+                ServiceServerMatcher.probeSpeedTest(
+                    context = context,
+                    profiles = profiles,
+                    settings = settings,
+                    onNodeMeasured = onNodeMeasured
+                )
+            }.getOrNull()
+            if (!speedResults.isNullOrEmpty()) {
+                return speedResults
+            }
+        }
+        val latencyResults = measureAll(profiles = profiles) { id, ping ->
+            onNodeMeasured(id, ProxySpeedResult(pingMs = ping, speedKbps = SPEED_UNTESTED))
+        }
+        return latencyResults.mapValues { (_, ping) ->
+            ProxySpeedResult(pingMs = ping, speedKbps = SPEED_UNTESTED)
+        }
+    }
+
+    suspend fun measureSingleSpeed(
+        context: Context?,
+        profile: VpnProfile,
+        settings: TunnelSettings
+    ): ProxySpeedResult {
+        if (context != null && settings.autoSelectConfig.realProxyUrlTest) {
+            val res = runCatching {
+                ServiceServerMatcher.probeSpeedTest(
+                    context = context,
+                    profiles = listOf(profile),
+                    settings = settings
+                )[profile.id]
+            }.getOrNull()
+            if (res != null) return res
+        }
+        val ping = measureProfile(profile)
+        return ProxySpeedResult(pingMs = ping, speedKbps = SPEED_UNTESTED)
+    }
+
     suspend fun measureAll(
         profiles: List<VpnProfile>,
         concurrency: Int = 8,
@@ -291,11 +406,16 @@ object LatencyProber {
         rules: AutoSelectConfig
     ): List<VpnProfile> {
         if (profiles.isEmpty()) return emptyList()
+        val afterNoise = if (rules.excludeNoiseNodes) {
+            profiles.filterNot { HiddifyNodeHealthTracker.isNoiseNode(it) }.ifEmpty { profiles }
+        } else {
+            profiles
+        }
         val excluded = rules.excludedTokens()
         val afterExclude = if (excluded.isEmpty()) {
-            profiles
+            afterNoise
         } else {
-            profiles.filterNot { p -> matchesAnyToken(p, excluded) }.ifEmpty { profiles }
+            afterNoise.filterNot { p -> matchesAnyToken(p, excluded) }.ifEmpty { afterNoise }
         }
         return if (rules.maxPingMs > 0) {
             val withinCap = afterExclude.filter { it.lastPingMs in 1..rules.maxPingMs }
@@ -328,8 +448,8 @@ object LatencyProber {
     }
 
     /**
-     * Hiddify-compatible best node selector supporting UrlTest (lowest latency with tolerance),
-     * Fallback (first reachable node or latency-sorted fallback), and Manual selection.
+     * Hiddify-compatible best node selector supporting UrlTest (lowest composite score with
+     * tolerance & anti-flap penalty), Fallback (ordered failover with backup safety), and Manual selection.
      */
     fun selectBestNode(
         profiles: List<VpnProfile>,
@@ -348,7 +468,8 @@ object LatencyProber {
     fun selectBestNode(
         profiles: List<VpnProfile>,
         settings: TunnelSettings,
-        currentSelectedId: String?
+        currentSelectedId: String?,
+        nowMs: Long = System.currentTimeMillis()
     ): VpnProfile? {
         if (profiles.isEmpty()) return null
         val current = profiles.firstOrNull { it.id == currentSelectedId }
@@ -385,30 +506,89 @@ object LatencyProber {
         }
 
         val currentInPool = current?.takeIf { c -> pool.any { it.id == c.id } }
+        val strategy = rules.strategyEnum
+
+        // When using "Max Speed" with measured internet download speeds, select by actual throughput (Mbps).
+        if (strategy == AutoSelectStrategy.MAX_SPEED) {
+            val speedCandidates = pool.filter { it.lastSpeedKbps > 0 }
+            if (speedCandidates.isNotEmpty()) {
+                val fastestBySpeed = speedCandidates.maxWithOrNull(
+                    compareBy<VpnProfile>(
+                        { HiddifyNodeHealthTracker.effectiveSpeedKbps(it, rules, nowMs) },
+                        { -HiddifyNodeHealthTracker.effectiveScoreMs(it, rules, nowMs) }
+                    )
+                )!!
+                if (currentInPool != null && currentInPool.lastSpeedKbps > 0) {
+                    val curSpeed = HiddifyNodeHealthTracker.effectiveSpeedKbps(currentInPool, rules, nowMs)
+                    val bestSpeed = HiddifyNodeHealthTracker.effectiveSpeedKbps(fastestBySpeed, rules, nowMs)
+                    val curHealthy = HiddifyNodeHealthTracker.penaltyMs(currentInPool.id, rules, nowMs) == 0
+                    // Keep active node if healthy and within 15% of fastest measured internet throughput
+                    if (curHealthy && curSpeed.toLong() * 100L >= bestSpeed.toLong() * 85L) {
+                        return currentInPool
+                    }
+                }
+                return fastestBySpeed
+            }
+        }
 
         return when (mode) {
             SelectionMode.MANUAL -> current ?: profiles.first()
             SelectionMode.URLTEST -> {
-                val fastest = pool.minBy { it.lastPingMs }
-                val tolerance = settings.urlTestToleranceMs.coerceIn(10, 5000)
-                if (currentInPool != null && (currentInPool.lastPingMs - fastest.lastPingMs) <= tolerance) {
-                    currentInPool
+                val fastest = pool.minBy { HiddifyNodeHealthTracker.effectiveScoreMs(it, rules, nowMs) }
+                val fastestScore = HiddifyNodeHealthTracker.effectiveScoreMs(fastest, rules, nowMs)
+                val baseTolerance = settings.urlTestToleranceMs.coerceIn(10, 5000)
+                val effectiveTolerance = when (strategy) {
+                    AutoSelectStrategy.MAX_SPEED -> minOf(baseTolerance, 25)
+                    AutoSelectStrategy.FEWER_SWITCHES -> maxOf(baseTolerance, 250)
+                    else -> baseTolerance
+                }
+                if (currentInPool != null) {
+                    val currentScore = HiddifyNodeHealthTracker.effectiveScoreMs(currentInPool, rules, nowMs)
+                    val currentHealthy = HiddifyNodeHealthTracker.penaltyMs(currentInPool.id, rules, nowMs) == 0
+                    val keepSticky = strategy == AutoSelectStrategy.FEWER_SWITCHES &&
+                        currentHealthy &&
+                        (rules.maxPingMs <= 0 || currentInPool.lastPingMs <= rules.maxPingMs) &&
+                        (currentScore - fastestScore) <= effectiveTolerance
+                    if (keepSticky || (currentScore - fastestScore) <= effectiveTolerance) {
+                        currentInPool
+                    } else {
+                        fastest
+                    }
                 } else {
                     fastest
                 }
             }
             SelectionMode.FALLBACK -> {
-                val ordered = if (rules.fallbackSortByPing) {
-                    pool.sortedBy { it.lastPingMs }
+                val sortByPing = rules.fallbackSortByPing || strategy == AutoSelectStrategy.MAX_SPEED
+                val ordered = if (sortByPing) {
+                    pool.sortedBy { HiddifyNodeHealthTracker.effectiveScoreMs(it, rules, nowMs) }
                 } else {
                     pool
                 }
                 val primary = ordered.first()
-                if (rules.fallbackSortByPing &&
-                    currentInPool != null &&
-                    (currentInPool.lastPingMs - primary.lastPingMs) <= rules.fallbackToleranceMs.coerceIn(50, 5000)
-                ) {
-                    currentInPool
+                val baseFallbackTol = rules.fallbackToleranceMs.coerceIn(50, 5000)
+                val effectiveFallbackTol = when (strategy) {
+                    AutoSelectStrategy.MAX_SPEED -> minOf(baseFallbackTol, 120)
+                    AutoSelectStrategy.FEWER_SWITCHES -> maxOf(baseFallbackTol, 500)
+                    else -> baseFallbackTol
+                }
+                if (currentInPool != null && strategy == AutoSelectStrategy.FEWER_SWITCHES) {
+                    val currentHealthy = HiddifyNodeHealthTracker.penaltyMs(currentInPool.id, rules, nowMs) == 0
+                    val currentScore = HiddifyNodeHealthTracker.effectiveScoreMs(currentInPool, rules, nowMs)
+                    val primaryScore = HiddifyNodeHealthTracker.effectiveScoreMs(primary, rules, nowMs)
+                    if (currentHealthy && (currentScore - primaryScore) <= effectiveFallbackTol) {
+                        currentInPool
+                    } else {
+                        primary
+                    }
+                } else if (sortByPing && currentInPool != null) {
+                    val currentScore = HiddifyNodeHealthTracker.effectiveScoreMs(currentInPool, rules, nowMs)
+                    val primaryScore = HiddifyNodeHealthTracker.effectiveScoreMs(primary, rules, nowMs)
+                    if ((currentScore - primaryScore) <= effectiveFallbackTol) {
+                        currentInPool
+                    } else {
+                        primary
+                    }
                 } else {
                     primary
                 }

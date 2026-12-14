@@ -88,6 +88,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.StealthKeepAliveConfig
 import com.example.data.TunnelMode
 import com.example.i18n.LocalStrings
+import com.example.ui.theme.LocalHorizontalMargin
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoTextStyle
 import com.example.vpn.HasuapVpnService
@@ -159,11 +160,12 @@ internal fun AdvancedStealthSubScreen(
         )
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 // 1. TUN / Proxy mode & local port
@@ -541,7 +543,7 @@ internal fun AdvancedStealthSubScreen(
                 // 5. Collapsible Optional Root Tools
                 item {
                     Card(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ),
@@ -607,7 +609,7 @@ internal fun AdvancedStealthSubScreen(
                             else -> strings.stealthRootStatusUnknown
                         }
                         Card(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(24.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             )
@@ -934,7 +936,7 @@ private fun StealthSectionBlock(
             }
         }
         Card(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow
             )

@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.core.LiveLogBuffer
+import com.example.model.ProxySpeedResult
 import com.example.model.RoutingRule
 import com.example.model.Subscription
 import com.example.model.TunnelSettings
@@ -155,6 +156,12 @@ class LocalFirstSyncRepository(
     override suspend fun updateProfilePingsBatch(pings: Map<String, Int>): Result<Unit> =
         mutateLocalAndPush(debounceMs = pingDebounceMs) { local.updateProfilePingsBatch(pings) }
 
+    override suspend fun updateProfileSpeed(profileId: String, pingMs: Int, speedKbps: Int): Result<Unit> =
+        mutateLocalAndPush(debounceMs = pingDebounceMs) { local.updateProfileSpeed(profileId, pingMs, speedKbps) }
+
+    override suspend fun updateProfileSpeedsBatch(results: Map<String, ProxySpeedResult>): Result<Unit> =
+        mutateLocalAndPush(debounceMs = pingDebounceMs) { local.updateProfileSpeedsBatch(results) }
+
     override suspend fun toggleFavorite(profileId: String, favorite: Boolean): Result<Unit> =
         mutateLocalAndPush { local.toggleFavorite(profileId, favorite) }
 
@@ -175,6 +182,12 @@ class LocalFirstSyncRepository(
 
     override suspend fun addSubscription(sub: Subscription): Result<String> =
         mutateLocalAndPush { local.addSubscription(sub) }
+
+    override suspend fun updateSubscription(sub: Subscription): Result<Unit> =
+        mutateLocalAndPush { local.updateSubscription(sub) }
+
+    override suspend fun setSubscriptionEnabled(subscriptionId: String, enabled: Boolean): Result<Unit> =
+        mutateLocalAndPush { local.setSubscriptionEnabled(subscriptionId, enabled) }
 
     override suspend fun updateSubscriptionTelemetry(sub: Subscription): Result<Unit> =
         mutateLocalAndPush { local.updateSubscriptionTelemetry(sub) }

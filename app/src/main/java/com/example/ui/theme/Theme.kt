@@ -14,10 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
@@ -43,6 +46,8 @@ data class SemanticColors(
 val LocalSemanticColors = staticCompositionLocalOf {
     SemanticColors(PingFastLight, PingMediumLight, PingSlowLight, false)
 }
+
+val LocalHorizontalMargin = staticCompositionLocalOf { 16.dp }
 
 private val LightColorScheme = lightColorScheme(
     primary = md_theme_light_primary,
@@ -120,6 +125,8 @@ val HasuapShapes = Shapes(
 fun HasuapTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
+    sideMarginDp: Int = 16,
+    uiScalePercent: Int = 100,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -158,7 +165,21 @@ fun HasuapTheme(
         SemanticColors(PingFastLight, PingMediumLight, PingSlowLight, false)
     }
 
-    CompositionLocalProvider(LocalSemanticColors provides semantic) {
+    val clampedMargin = sideMarginDp.coerceIn(4, 32).dp
+    val scaleFactor = uiScalePercent.coerceIn(85, 120) / 100f
+    val baseDensity = LocalDensity.current
+    val scaledDensity = remember(baseDensity, scaleFactor) {
+        Density(
+            density = baseDensity.density * scaleFactor,
+            fontScale = baseDensity.fontScale
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalSemanticColors provides semantic,
+        LocalHorizontalMargin provides clampedMargin,
+        LocalDensity provides scaledDensity
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = HasuapTypography,

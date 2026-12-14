@@ -68,6 +68,18 @@ enum class SelectionMode(val key: String) {
     }
 }
 
+enum class AutoSelectStrategy(val key: String) {
+    HIDDIFY("hiddify"),
+    MAX_SPEED("max_speed"),
+    FEWER_SWITCHES("fewer_switches"),
+    CUSTOM("custom");
+
+    companion object {
+        fun fromKey(raw: String?): AutoSelectStrategy =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: HIDDIFY
+    }
+}
+
 enum class IncyPreset(val key: String) {
     BALANCED("balanced"),
     ANTI_DPI("anti_dpi"),
@@ -180,6 +192,7 @@ data class VpnProfile(
     val favorite: Boolean = false,
     val lowPriority: Boolean = false,
     val lastPingMs: Int = -1,
+    val lastSpeedKbps: Int = -1,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -216,6 +229,7 @@ data class VpnProfile(
         put("favorite", favorite)
         put("lowPriority", lowPriority)
         put("lastPingMs", lastPingMs.coerceIn(-2, 60000))
+        put("lastSpeedKbps", lastSpeedKbps.coerceIn(-2, 5_000_000))
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }
@@ -224,6 +238,11 @@ data class VpnProfile(
         .filterKeys { it != "createdAt" }
 }
 
+data class ProxySpeedResult(
+    val pingMs: Int = -1,
+    val speedKbps: Int = -1
+)
+
 @Keep
 @IgnoreExtraProperties
 data class Subscription(
@@ -231,6 +250,8 @@ data class Subscription(
     val name: String = "",
     val url: String = "",
     val autoUpdateHours: Int = 12,
+    val enabled: Boolean = true,
+    val webPageUrl: String = "",
     val uploadBytes: Long = 0L,
     val downloadBytes: Long = 0L,
     val totalBytes: Long = 0L,
@@ -240,29 +261,35 @@ data class Subscription(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
-    fun toCreateMap(): Map<String, Any> = mapOf(
-        "name" to name.trim().ifEmpty { "Subscription" }.take(160),
-        "url" to url.trim().take(2048),
-        "autoUpdateHours" to autoUpdateHours.coerceIn(0, 720),
-        "uploadBytes" to uploadBytes.coerceAtLeast(0L),
-        "downloadBytes" to downloadBytes.coerceAtLeast(0L),
-        "totalBytes" to totalBytes.coerceAtLeast(0L),
-        "expireEpochSec" to expireEpochSec.coerceAtLeast(0L),
-        "nodeCount" to nodeCount.coerceIn(0, 5000),
-        "lastUpdatedEpochSec" to lastUpdatedEpochSec.coerceAtLeast(0L),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("name", name.trim().ifEmpty { "Subscription" }.take(160))
+        put("url", url.trim().take(2048))
+        put("autoUpdateHours", autoUpdateHours.coerceIn(0, 720))
+        put("enabled", enabled)
+        put("webPageUrl", webPageUrl.trim().take(2048))
+        put("uploadBytes", uploadBytes.coerceAtLeast(0L))
+        put("downloadBytes", downloadBytes.coerceAtLeast(0L))
+        put("totalBytes", totalBytes.coerceAtLeast(0L))
+        put("expireEpochSec", expireEpochSec.coerceAtLeast(0L))
+        put("nodeCount", nodeCount.coerceIn(0, 5000))
+        put("lastUpdatedEpochSec", lastUpdatedEpochSec.coerceAtLeast(0L))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
 
-    fun toRefreshMap(): Map<String, Any> = mapOf(
-        "uploadBytes" to uploadBytes.coerceAtLeast(0L),
-        "downloadBytes" to downloadBytes.coerceAtLeast(0L),
-        "totalBytes" to totalBytes.coerceAtLeast(0L),
-        "expireEpochSec" to expireEpochSec.coerceAtLeast(0L),
-        "nodeCount" to nodeCount.coerceIn(0, 5000),
-        "lastUpdatedEpochSec" to lastUpdatedEpochSec.coerceAtLeast(0L),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    fun toRefreshMap(): Map<String, Any> = buildMap {
+        put("uploadBytes", uploadBytes.coerceAtLeast(0L))
+        put("downloadBytes", downloadBytes.coerceAtLeast(0L))
+        put("totalBytes", totalBytes.coerceAtLeast(0L))
+        put("expireEpochSec", expireEpochSec.coerceAtLeast(0L))
+        put("nodeCount", nodeCount.coerceIn(0, 5000))
+        put("lastUpdatedEpochSec", lastUpdatedEpochSec.coerceAtLeast(0L))
+        val cleanWeb = webPageUrl.trim().take(2048)
+        if (cleanWeb.isNotEmpty()) {
+            put("webPageUrl", cleanWeb)
+        }
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
 
     fun toUpdateMap(): Map<String, Any> = toCreateMap().filterKeys { it != "createdAt" }
 }
@@ -481,17 +508,24 @@ data class RoutingFlags(
 @Keep
 @IgnoreExtraProperties
 data class AutoSelectConfig(
+    val strategy: String = AutoSelectStrategy.HIDDIFY.key,
     val preferFavorites: Boolean = false,
     val fallbackSortByPing: Boolean = false,
     val fallbackToleranceMs: Int = 300,
     val maxPingMs: Int = 0,
     val autoProbeOnConnect: Boolean = true,
     val interruptConnectionsOnSwitch: Boolean = false,
+    val realProxyUrlTest: Boolean = true,
+    val pingTtlSec: Int = DEFAULT_PING_TTL_SEC,
+    val antiFlapPenalty: Boolean = true,
+    val excludeNoiseNodes: Boolean = true,
     val preferredRegions: String = "",
     val excludeNameKeywords: String = "",
     val targetServiceId: String = "",
     val targetServiceUrl: String = ""
 ) {
+    val strategyEnum: AutoSelectStrategy get() = AutoSelectStrategy.fromKey(strategy)
+
     fun preferredTokens(): List<String> = parseKeywords(preferredRegions)
     fun excludedTokens(): List<String> = parseKeywords(excludeNameKeywords)
 
@@ -515,13 +549,20 @@ data class AutoSelectConfig(
         return "${resolved.id}:${resolved.url}"
     }
 
+    fun sanitizedPingTtlSec(): Int = pingTtlSec.coerceIn(0, 86400)
+
     fun toMap(): Map<String, Any> = mapOf(
+        "strategy" to AutoSelectStrategy.fromKey(strategy).key,
         "preferFavorites" to preferFavorites,
         "fallbackSortByPing" to fallbackSortByPing,
         "fallbackToleranceMs" to fallbackToleranceMs.coerceIn(50, 5000),
         "maxPingMs" to maxPingMs.coerceIn(0, 10000),
         "autoProbeOnConnect" to autoProbeOnConnect,
         "interruptConnectionsOnSwitch" to interruptConnectionsOnSwitch,
+        "realProxyUrlTest" to realProxyUrlTest,
+        "pingTtlSec" to sanitizedPingTtlSec(),
+        "antiFlapPenalty" to antiFlapPenalty,
+        "excludeNoiseNodes" to excludeNoiseNodes,
         "preferredRegions" to preferredRegions.trim().take(240),
         "excludeNameKeywords" to excludeNameKeywords.trim().take(240),
         "targetServiceId" to targetServiceId.trim().take(80),
@@ -529,6 +570,9 @@ data class AutoSelectConfig(
     )
 
     companion object {
+        const val DEFAULT_PING_TTL_SEC = 300
+        const val HIDDIFY_DEFAULT_ENDPOINT = "https://cp.cloudflare.com/generate_204"
+
         fun parseKeywords(raw: String): List<String> =
             raw.split(',', ';', '\n')
                 .map { it.trim().lowercase() }
@@ -539,12 +583,17 @@ data class AutoSelectConfig(
         fun fromMap(map: Map<*, *>?): AutoSelectConfig {
             if (map == null) return AutoSelectConfig()
             return AutoSelectConfig(
+                strategy = AutoSelectStrategy.fromKey(map["strategy"] as? String).key,
                 preferFavorites = map["preferFavorites"] as? Boolean ?: false,
                 fallbackSortByPing = map["fallbackSortByPing"] as? Boolean ?: false,
                 fallbackToleranceMs = ((map["fallbackToleranceMs"] as? Number)?.toInt() ?: 300).coerceIn(50, 5000),
                 maxPingMs = ((map["maxPingMs"] as? Number)?.toInt() ?: 0).coerceIn(0, 10000),
                 autoProbeOnConnect = map["autoProbeOnConnect"] as? Boolean ?: true,
                 interruptConnectionsOnSwitch = map["interruptConnectionsOnSwitch"] as? Boolean ?: false,
+                realProxyUrlTest = map["realProxyUrlTest"] as? Boolean ?: true,
+                pingTtlSec = ((map["pingTtlSec"] as? Number)?.toInt() ?: DEFAULT_PING_TTL_SEC).coerceIn(0, 86400),
+                antiFlapPenalty = map["antiFlapPenalty"] as? Boolean ?: true,
+                excludeNoiseNodes = map["excludeNoiseNodes"] as? Boolean ?: true,
                 preferredRegions = (map["preferredRegions"] as? String ?: "").take(240),
                 excludeNameKeywords = (map["excludeNameKeywords"] as? String ?: "").take(240),
                 targetServiceId = (map["targetServiceId"] as? String ?: "").trim().take(80),
@@ -660,6 +709,60 @@ data class TunnelSettings(
         IncyPreset.CUSTOM -> copy(activePreset = preset.key)
     }
 
+    fun applyAutoSelectStrategy(strategy: AutoSelectStrategy): TunnelSettings = when (strategy) {
+        AutoSelectStrategy.HIDDIFY -> copy(
+            urlTestEndpoint = AutoSelectConfig.HIDDIFY_DEFAULT_ENDPOINT,
+            urlTestIntervalSec = 300,
+            urlTestToleranceMs = 50,
+            autoSelectConfig = autoSelectConfig.copy(
+                strategy = AutoSelectStrategy.HIDDIFY.key,
+                fallbackToleranceMs = 300,
+                pingTtlSec = AutoSelectConfig.DEFAULT_PING_TTL_SEC,
+                fallbackSortByPing = false,
+                autoProbeOnConnect = true,
+                realProxyUrlTest = true,
+                antiFlapPenalty = true,
+                excludeNoiseNodes = true,
+                interruptConnectionsOnSwitch = false
+            )
+        )
+        AutoSelectStrategy.MAX_SPEED -> copy(
+            urlTestEndpoint = AutoSelectConfig.HIDDIFY_DEFAULT_ENDPOINT,
+            urlTestIntervalSec = 120,
+            urlTestToleranceMs = 15,
+            autoSelectConfig = autoSelectConfig.copy(
+                strategy = AutoSelectStrategy.MAX_SPEED.key,
+                fallbackToleranceMs = 100,
+                pingTtlSec = 120,
+                fallbackSortByPing = true,
+                autoProbeOnConnect = true,
+                realProxyUrlTest = true,
+                antiFlapPenalty = true,
+                excludeNoiseNodes = true,
+                interruptConnectionsOnSwitch = false
+            )
+        )
+        AutoSelectStrategy.FEWER_SWITCHES -> copy(
+            urlTestEndpoint = AutoSelectConfig.HIDDIFY_DEFAULT_ENDPOINT,
+            urlTestIntervalSec = 600,
+            urlTestToleranceMs = 250,
+            autoSelectConfig = autoSelectConfig.copy(
+                strategy = AutoSelectStrategy.FEWER_SWITCHES.key,
+                fallbackToleranceMs = 600,
+                pingTtlSec = 900,
+                fallbackSortByPing = false,
+                autoProbeOnConnect = true,
+                realProxyUrlTest = true,
+                antiFlapPenalty = true,
+                excludeNoiseNodes = true,
+                interruptConnectionsOnSwitch = false
+            )
+        )
+        AutoSelectStrategy.CUSTOM -> copy(
+            autoSelectConfig = autoSelectConfig.copy(strategy = AutoSelectStrategy.CUSTOM.key)
+        )
+    }
+
     fun toCreateMap(): Map<String, Any> = mapOf(
         "selectionMode" to SelectionMode.fromKey(selectionMode).key,
         "activePreset" to IncyPreset.fromKey(activePreset).key,
@@ -761,7 +864,8 @@ data class TrafficSnapshot(
 data class InstalledAppInfo(
     val packageName: String,
     val label: String,
-    val isSystem: Boolean = false
+    val isSystem: Boolean = false,
+    val uid: Int = 0
 )
 
 data class WarpEndpointResult(

@@ -1,6 +1,8 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,11 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +56,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,10 +69,12 @@ import com.example.core.ServiceReachabilityChecker
 import com.example.data.LocalAppPrefs
 import com.example.i18n.LocalStrings
 import com.example.model.AutoSelectConfig
+import com.example.model.AutoSelectStrategy
 import com.example.model.CustomServiceTile
 import com.example.model.SelectionMode
 import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
+import com.example.ui.theme.LocalHorizontalMargin
 import com.example.ui.theme.MonoTextStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,9 +103,14 @@ internal fun AutoSelectSettingsSubScreen(
     var urlTestTolStr by remember(settings.urlTestToleranceMs) { mutableStateOf(settings.urlTestToleranceMs.toString()) }
 
     val rules = settings.autoSelectConfig
+    var selectedStrategy by remember(rules.strategy) { mutableStateOf(rules.strategyEnum) }
     var fallbackTolStr by remember(rules.fallbackToleranceMs) { mutableStateOf(rules.fallbackToleranceMs.toString()) }
     var maxPingStr by remember(rules.maxPingMs) { mutableStateOf(rules.maxPingMs.toString()) }
     var autoProbeOnConnect by remember(rules.autoProbeOnConnect) { mutableStateOf(rules.autoProbeOnConnect) }
+    var realProxyUrlTest by remember(rules.realProxyUrlTest) { mutableStateOf(rules.realProxyUrlTest) }
+    var pingTtlSec by remember(rules.pingTtlSec) { mutableStateOf(rules.sanitizedPingTtlSec()) }
+    var antiFlapPenalty by remember(rules.antiFlapPenalty) { mutableStateOf(rules.antiFlapPenalty) }
+    var excludeNoiseNodes by remember(rules.excludeNoiseNodes) { mutableStateOf(rules.excludeNoiseNodes) }
     var preferFavorites by remember(rules.preferFavorites) { mutableStateOf(rules.preferFavorites) }
     var fallbackSortByPing by remember(rules.fallbackSortByPing) { mutableStateOf(rules.fallbackSortByPing) }
     var interruptConnections by remember(rules.interruptConnectionsOnSwitch) { mutableStateOf(rules.interruptConnectionsOnSwitch) }
@@ -113,12 +127,17 @@ internal fun AutoSelectSettingsSubScreen(
 
     val draftSettings = remember(
         settings,
+        selectedStrategy,
         endpoint,
         intervalStr,
         urlTestTolStr,
         fallbackTolStr,
         maxPingStr,
         autoProbeOnConnect,
+        realProxyUrlTest,
+        pingTtlSec,
+        antiFlapPenalty,
+        excludeNoiseNodes,
         preferFavorites,
         fallbackSortByPing,
         interruptConnections,
@@ -132,12 +151,17 @@ internal fun AutoSelectSettingsSubScreen(
             urlTestIntervalSec = intervalStr.toIntOrNull()?.coerceIn(30, 86400) ?: 300,
             urlTestToleranceMs = urlTestTolStr.toIntOrNull()?.coerceIn(10, 5000) ?: 50,
             autoSelectConfig = AutoSelectConfig(
+                strategy = selectedStrategy.key,
                 preferFavorites = preferFavorites,
                 fallbackSortByPing = fallbackSortByPing,
                 fallbackToleranceMs = fallbackTolStr.toIntOrNull()?.coerceIn(50, 5000) ?: 300,
                 maxPingMs = maxPingStr.toIntOrNull()?.coerceIn(0, 10000) ?: 0,
                 autoProbeOnConnect = autoProbeOnConnect,
                 interruptConnectionsOnSwitch = interruptConnections,
+                realProxyUrlTest = realProxyUrlTest,
+                pingTtlSec = pingTtlSec.coerceIn(0, 86400),
+                antiFlapPenalty = antiFlapPenalty,
+                excludeNoiseNodes = excludeNoiseNodes,
                 preferredRegions = preferredRegions.trim(),
                 excludeNameKeywords = excludeKeywords.trim(),
                 targetServiceId = targetServiceId.trim(),
@@ -148,6 +172,23 @@ internal fun AutoSelectSettingsSubScreen(
                 }
             )
         )
+    }
+
+    val applyStrategyPreset: (AutoSelectStrategy, String) -> Unit = { strategy, label ->
+        val tuned = draftSettings.applyAutoSelectStrategy(strategy)
+        selectedStrategy = strategy
+        endpoint = tuned.urlTestEndpoint
+        intervalStr = tuned.urlTestIntervalSec.toString()
+        urlTestTolStr = tuned.urlTestToleranceMs.toString()
+        fallbackTolStr = tuned.autoSelectConfig.fallbackToleranceMs.toString()
+        autoProbeOnConnect = tuned.autoSelectConfig.autoProbeOnConnect
+        realProxyUrlTest = tuned.autoSelectConfig.realProxyUrlTest
+        pingTtlSec = tuned.autoSelectConfig.pingTtlSec
+        antiFlapPenalty = tuned.autoSelectConfig.antiFlapPenalty
+        excludeNoiseNodes = tuned.autoSelectConfig.excludeNoiseNodes
+        fallbackSortByPing = tuned.autoSelectConfig.fallbackSortByPing
+        interruptConnections = tuned.autoSelectConfig.interruptConnectionsOnSwitch
+        onNotify(String.format(strings.autoSelectStrategyLoaded, label))
     }
 
     val resolvedServiceTarget = remember(draftSettings.autoSelectConfig, customServiceTiles) {
@@ -186,17 +227,18 @@ internal fun AutoSelectSettingsSubScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.TopCenter
         ) {
+            val sideMargin = LocalHorizontalMargin.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 800.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = sideMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // Live preview card
                 item {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -225,6 +267,7 @@ internal fun AutoSelectSettingsSubScreen(
                                         previewWinner.lastPingMs == LatencyProber.PING_TIMEOUT -> strings.pingTimeout
                                         else -> strings.pingUntested
                                     }
+                                    val speedLabel = formatSpeedLabel(previewWinner.lastSpeedKbps, strings)
                                     Text(
                                         text = previewWinner.name,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -234,7 +277,11 @@ internal fun AutoSelectSettingsSubScreen(
                                     )
                                     Text(
                                         text = buildString {
-                                            append("${previewWinner.protocol.uppercase()} • $pingText • $eligibleCount/${profiles.size}")
+                                            append("${previewWinner.protocol.uppercase()} • $pingText")
+                                            if (speedLabel != null) {
+                                                append(" • $speedLabel")
+                                            }
+                                            append(" • $eligibleCount/${profiles.size}")
                                             if (resolvedServiceTarget != null) {
                                                 append(" • ")
                                                 append(String.format(strings.autoSelectServiceActiveSummary, resolvedServiceTarget.name))
@@ -273,6 +320,45 @@ internal fun AutoSelectSettingsSubScreen(
                                     Text(strings.autoSelectPingNow, maxLines = 1, softWrap = false)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Strategy selector cards (Hiddify Balanced, Max Speed, Fewer Switches)
+                item {
+                    SubScreenBlockCard(title = strings.autoSelectStrategySection) {
+                        Spacer(Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StrategyOptionCard(
+                                title = strings.autoSelectStrategyHiddifyTitle,
+                                description = strings.autoSelectStrategyHiddifyDesc,
+                                icon = Icons.Rounded.AutoAwesome,
+                                selected = selectedStrategy == AutoSelectStrategy.HIDDIFY,
+                                onClick = {
+                                    applyStrategyPreset(AutoSelectStrategy.HIDDIFY, strings.autoSelectStrategyHiddifyTitle)
+                                },
+                                testTag = "autoselect_strategy_hiddify"
+                            )
+                            StrategyOptionCard(
+                                title = strings.autoSelectStrategySpeedTitle,
+                                description = strings.autoSelectStrategySpeedDesc,
+                                icon = Icons.Rounded.Bolt,
+                                selected = selectedStrategy == AutoSelectStrategy.MAX_SPEED,
+                                onClick = {
+                                    applyStrategyPreset(AutoSelectStrategy.MAX_SPEED, strings.autoSelectStrategySpeedTitle)
+                                },
+                                testTag = "autoselect_strategy_max_speed"
+                            )
+                            StrategyOptionCard(
+                                title = strings.autoSelectStrategyStableTitle,
+                                description = strings.autoSelectStrategyStableDesc,
+                                icon = Icons.Rounded.VerifiedUser,
+                                selected = selectedStrategy == AutoSelectStrategy.FEWER_SWITCHES,
+                                onClick = {
+                                    applyStrategyPreset(AutoSelectStrategy.FEWER_SWITCHES, strings.autoSelectStrategyStableTitle)
+                                },
+                                testTag = "autoselect_strategy_fewer_switches"
+                            )
                         }
                     }
                 }
@@ -432,6 +518,44 @@ internal fun AutoSelectSettingsSubScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        RuleSwitchRow(
+                            title = strings.autoSelectRealUrlTestTitle,
+                            description = strings.autoSelectRealUrlTestDesc,
+                            checked = realProxyUrlTest,
+                            onCheckedChange = { realProxyUrlTest = it },
+                            modifier = Modifier.testTag("autoselect_real_urltest_switch")
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = strings.autoSelectPingTtlLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val ttlOptions = listOf(60, 180, 300, 600, 900, 0)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ttlOptions.forEach { ttl ->
+                                val chipLabel = if (ttl == 0) {
+                                    strings.autoSelectPingTtlOff
+                                } else {
+                                    "${ttl / 60} ${strings.autoPingMinSuffix}"
+                                }
+                                FilterChip(
+                                    selected = pingTtlSec == ttl,
+                                    onClick = { pingTtlSec = ttl },
+                                    label = { Text(chipLabel, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.testTag("autoselect_ttl_chip_$ttl")
+                                )
+                            }
+                        }
 
                         Spacer(Modifier.height(12.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -598,6 +722,24 @@ internal fun AutoSelectSettingsSubScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                         RuleSwitchRow(
+                            title = strings.autoSelectAntiFlapTitle,
+                            description = strings.autoSelectAntiFlapDesc,
+                            checked = antiFlapPenalty,
+                            onCheckedChange = { antiFlapPenalty = it },
+                            modifier = Modifier.testTag("autoselect_antiflap_switch")
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                        RuleSwitchRow(
+                            title = strings.autoSelectNoiseFilterTitle,
+                            description = strings.autoSelectNoiseFilterDesc,
+                            checked = excludeNoiseNodes,
+                            onCheckedChange = { excludeNoiseNodes = it },
+                            modifier = Modifier.testTag("autoselect_noise_filter_switch")
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                        RuleSwitchRow(
                             title = strings.autoSelectPreferFavTitle,
                             description = strings.autoSelectPreferFavDesc,
                             checked = preferFavorites,
@@ -705,12 +847,17 @@ internal fun AutoSelectSettingsSubScreen(
 
                         OutlinedButton(
                             onClick = {
-                                endpoint = "https://www.gstatic.com/generate_204"
+                                selectedStrategy = AutoSelectStrategy.HIDDIFY
+                                endpoint = AutoSelectConfig.HIDDIFY_DEFAULT_ENDPOINT
                                 intervalStr = "300"
                                 urlTestTolStr = "50"
                                 fallbackTolStr = "300"
                                 maxPingStr = "0"
                                 autoProbeOnConnect = true
+                                realProxyUrlTest = true
+                                pingTtlSec = AutoSelectConfig.DEFAULT_PING_TTL_SEC
+                                antiFlapPenalty = true
+                                excludeNoiseNodes = true
                                 preferFavorites = false
                                 fallbackSortByPing = false
                                 interruptConnections = false
@@ -735,6 +882,78 @@ internal fun AutoSelectSettingsSubScreen(
 
                 item { Spacer(Modifier.height(12.dp)) }
             }
+        }
+    }
+}
+
+@Composable
+private fun StrategyOptionCard(
+    title: String,
+    description: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            Icon(
+                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

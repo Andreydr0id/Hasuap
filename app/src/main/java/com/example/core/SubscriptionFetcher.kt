@@ -17,7 +17,8 @@ data class FetchedSubscription(
     val downloadBytes: Long,
     val totalBytes: Long,
     val expireEpochSec: Long,
-    val updateIntervalHours: Int?
+    val updateIntervalHours: Int?,
+    val webPageUrl: String? = null
 )
 
 object SubscriptionFetcher {
@@ -60,8 +61,13 @@ object SubscriptionFetcher {
                         ?: response.header("Profile-Title")
                     val rawInterval = response.header("profile-update-interval")
                         ?: response.header("Profile-Update-Interval")
+                    val rawWebPage = response.header("profile-web-page-url")
+                        ?: response.header("Profile-Web-Page-Url")
+                        ?: response.header("support-url")
+                        ?: response.header("Support-Url")
 
                     val parsedTitle = parseProfileTitle(rawTitle)
+                    val parsedWebUrl = parseWebPageUrl(rawWebPage)
                     val (up, down, total, expire) = parseUserInfo(userInfo)
                     val profiles = UriParser.parseBulk(body, subscriptionId)
 
@@ -73,13 +79,27 @@ object SubscriptionFetcher {
                         downloadBytes = down,
                         totalBytes = total,
                         expireEpochSec = expire,
-                        updateIntervalHours = rawInterval?.trim()?.toIntOrNull()?.coerceIn(1, 720)
+                        updateIntervalHours = rawInterval?.trim()?.toIntOrNull()?.coerceIn(1, 720),
+                        webPageUrl = parsedWebUrl
                     )
                 }
             }.onFailure { err ->
                 LiveLogBuffer.e("SubFetch", "Failed to fetch subscription: ${err.message}")
             }
         }
+
+    internal fun parseWebPageUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val t = raw.trim()
+        val decoded = if (t.startsWith("base64:", ignoreCase = true)) {
+            UriParser.decodeBase64Flexible(t.substringAfter(":"))?.trim()
+        } else {
+            t
+        } ?: return null
+        val lower = decoded.lowercase()
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return null
+        return decoded.take(2048)
+    }
 
     private fun parseProfileTitle(raw: String?): String? {
         if (raw.isNullOrBlank()) return null

@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
@@ -112,6 +113,7 @@ import com.example.data.StealthKeepAliveConfig
 import com.example.data.TunnelMode
 import com.example.i18n.AppLanguage
 import com.example.i18n.LocalStrings
+import com.example.model.AutoSelectStrategy
 import com.example.model.CoreEngineStatus
 import com.example.model.IncyPreset
 import com.example.model.InstalledAppInfo
@@ -122,6 +124,7 @@ import com.example.model.TunnelSettings
 import com.example.model.VpnProfile
 import com.example.model.WarpEndpointResult
 import com.example.model.WarpMode
+import com.example.ui.theme.LocalHorizontalMargin
 import com.example.ui.theme.ThemeMode
 import com.example.vpn.HasuapQuickSettingsTileService
 import com.example.vpn.RootProbeStatus
@@ -190,6 +193,10 @@ fun SettingsScreen(
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
+    onSideMarginChange: (Int) -> Unit = {},
+    onUiScaleChange: (Int) -> Unit = {},
+    onApplyInterfaceCustomization: (Int, Int) -> Unit = { _, _ -> },
+    onResetInterfaceCustomization: () -> Unit = {},
     onExportSingBoxJson: () -> Unit,
     onExportUriPlain: () -> Unit,
     onExportUriBase64: () -> Unit,
@@ -413,6 +420,10 @@ fun SettingsScreen(
                         onSignOut = onSignOut,
                         onMigrateLocalToCloud = onMigrateLocalToCloud,
                         onClearData = onClearData,
+                        onSideMarginChange = onSideMarginChange,
+                        onUiScaleChange = onUiScaleChange,
+                        onApplyInterfaceCustomization = onApplyInterfaceCustomization,
+                        onResetInterfaceCustomization = onResetInterfaceCustomization,
                         onNotify = onNotify,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -525,6 +536,10 @@ fun SettingsScreen(
                         onSignOut = onSignOut,
                         onMigrateLocalToCloud = onMigrateLocalToCloud,
                         onClearData = onClearData,
+                        onSideMarginChange = onSideMarginChange,
+                        onUiScaleChange = onUiScaleChange,
+                        onApplyInterfaceCustomization = onApplyInterfaceCustomization,
+                        onResetInterfaceCustomization = onResetInterfaceCustomization,
                         onNotify = onNotify,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -592,6 +607,10 @@ private fun SettingsDetailPane(
     onSignOut: () -> Unit,
     onMigrateLocalToCloud: () -> Unit,
     onClearData: () -> Unit,
+    onSideMarginChange: (Int) -> Unit = {},
+    onUiScaleChange: (Int) -> Unit = {},
+    onApplyInterfaceCustomization: (Int, Int) -> Unit = { _, _ -> },
+    onResetInterfaceCustomization: () -> Unit = {},
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -625,6 +644,17 @@ private fun SettingsDetailPane(
             onExportUriBase64 = onExportUriBase64,
             onExportZipBackup = onExportZipBackup,
             onImportBackupFile = onImportBackupFile,
+            showBackButton = showBackButton,
+            onBack = onBack,
+            modifier = modifier
+        )
+
+        SettingsSection.INTERFACE -> InterfaceCustomizationSubScreen(
+            localPrefs = localPrefs,
+            onSideMarginChange = onSideMarginChange,
+            onUiScaleChange = onUiScaleChange,
+            onApplyBoth = onApplyInterfaceCustomization,
+            onResetDefaults = onResetInterfaceCustomization,
             showBackButton = showBackButton,
             onBack = onBack,
             modifier = modifier
@@ -911,6 +941,11 @@ private fun MainSettingsHub(
         localPrefs.customServiceTiles,
         strings.lang
     ) {
+        val strategyTag = when (settings.autoSelectConfig.strategyEnum) {
+            AutoSelectStrategy.MAX_SPEED -> strings.autoSelectStrategySpeedTitle
+            AutoSelectStrategy.FEWER_SWITCHES -> strings.autoSelectStrategyStableTitle
+            AutoSelectStrategy.HIDDIFY, AutoSelectStrategy.CUSTOM -> strings.autoSelectStrategyHiddifyTitle
+        }
         val base = String.format(
             strings.autoSelectRulesSummary,
             settings.urlTestToleranceMs,
@@ -924,6 +959,8 @@ private fun MainSettingsHub(
         }
         val svcTarget = settings.autoSelectConfig.resolveTargetService(localPrefs.customServiceTiles)
         buildString {
+            append(strategyTag)
+            append(" • ")
             append(base)
             append(" • ")
             append(autoPingNote)
@@ -943,19 +980,19 @@ private fun MainSettingsHub(
         else SettingsSearchCatalog.filter(searchCatalog, searchQuery)
     }
 
+    val sideMargin = LocalHorizontalMargin.current
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                .widthIn(max = 800.dp),
+            contentPadding = PaddingValues(horizontal = sideMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             // Expressive Android 15/16 Header + Docked Search Pill
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
@@ -1145,8 +1182,13 @@ private fun MainSettingsHub(
                     }
                 }
 
-                // 2. Appearance (Language, Theme, Dynamic Color)
+                // 2. Appearance (Language, Theme, Interface Customization, Dynamic Color)
                 item {
+                    val interfaceSummary = String.format(
+                        strings.interfaceSummaryFormat,
+                        localPrefs.sanitizedSideMarginDp,
+                        localPrefs.sanitizedUiScalePercent
+                    )
                     SettingsExpressiveGroup(label = strings.settingsGroupAppearance) {
                         SettingsExpressiveRow(
                             icon = Icons.Outlined.Language,
@@ -1165,10 +1207,21 @@ private fun MainSettingsHub(
                             iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                             title = strings.themeLabel,
                             subtitle = currentThemeLabel,
-                            position = if (isDynamicSupported) SegmentPosition.MIDDLE else SegmentPosition.BOTTOM,
+                            position = SegmentPosition.MIDDLE,
                             selected = false,
                             onClick = onOpenThemeDialog,
                             modifier = Modifier.testTag("settings_theme_row")
+                        )
+                        SettingsExpressiveRow(
+                            icon = Icons.Outlined.Tune,
+                            iconBg = MaterialTheme.colorScheme.primaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            title = strings.interfaceTitle,
+                            subtitle = interfaceSummary,
+                            position = if (isDynamicSupported) SegmentPosition.MIDDLE else SegmentPosition.BOTTOM,
+                            selected = selectedSection == SettingsSection.INTERFACE,
+                            onClick = { onOpenSection(SettingsSection.INTERFACE) },
+                            modifier = Modifier.testTag("settings_interface_row")
                         )
                         if (isDynamicSupported) {
                             SettingsExpressiveRow(
@@ -1504,7 +1557,7 @@ private fun SettingsExpressiveGroup(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 8.dp)
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -1715,6 +1768,7 @@ private fun searchActionIcon(action: SettingsSearchAction): ImageVector = when (
         SettingsSection.MAIN, SettingsSection.ACCOUNT -> Icons.Outlined.Smartphone
         SettingsSection.HWID -> Icons.Outlined.Fingerprint
         SettingsSection.BACKUP -> Icons.Outlined.Archive
+        SettingsSection.INTERFACE -> Icons.Outlined.Tune
         SettingsSection.PRESETS -> Icons.Rounded.Tune
         SettingsSection.TLS_TRICKS -> Icons.Outlined.Security
         SettingsSection.WARP -> Icons.Outlined.Public

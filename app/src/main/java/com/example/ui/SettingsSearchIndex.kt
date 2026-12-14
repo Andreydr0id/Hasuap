@@ -7,6 +7,7 @@ enum class SettingsSection {
     ACCOUNT,
     HWID,
     BACKUP,
+    INTERFACE,
     PRESETS,
     TLS_TRICKS,
     WARP,
@@ -99,6 +100,16 @@ object SettingsSearchCatalog {
                 action = SettingsSearchAction.OpenThemeDialog
             )
         )
+        add(
+            SettingsSearchEntry(
+                id = "interface_customization",
+                title = strings.interfaceTitle,
+                subtitle = strings.interfaceDesc,
+                category = strings.settingsGroupAppearance,
+                keywords = "interface layout margin padding width size scale zoom compact large dp % интерфейс кастомизация отступы ширина размер масштаб",
+                action = SettingsSearchAction.OpenSection(SettingsSection.INTERFACE)
+            )
+        )
         if (includeDynamicColor) {
             add(
                 SettingsSearchEntry(
@@ -151,7 +162,7 @@ object SettingsSearchCatalog {
                 title = strings.autoSelectSettingsTitle,
                 subtitle = strings.autoSelectServiceToggleDesc,
                 category = strings.settingsGroupConnection,
-                keywords = "auto select ping urltest fallback tolerance favorite service regions автовыбор пинг автопинг порог переключения избранное сервис",
+                keywords = "auto select ping urltest fallback tolerance favorite service regions hiddify anti-flap ttl generate_204 speed speedtest mbps download fewer switches stable автовыбор пинг автопинг порог переключения избранное сервис хиддифай стабильность скорость тест скорости загрузка мбит меньше переключений",
                 action = SettingsSearchAction.OpenSection(SettingsSection.AUTO_SELECT)
             )
         )
